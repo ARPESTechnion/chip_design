@@ -319,10 +319,12 @@ class RingConfig:
 class SearchConfig:
     """How layout.place_all chooses which flakes get contacts (see search.py)."""
 
-    strategy: str = 'search'
-    """'search' = DFS branch-and-bound over every flake's Hall/Ring options
-    (search.py) -- maximises the objective below. 'greedy' = the original
-    one-pass placement in score order (all Hall attempts, then Ring)."""
+    strategy: str = 'greedy'
+    """'greedy' (default) = the original one-pass placement in score order
+    (all Hall attempts, then Ring). 'search' = DFS branch-and-bound over every
+    flake's Hall/Ring options (search.py) -- maximises the objective below;
+    places more flakes but takes minutes on large chips. The other fields of
+    this block only matter with 'search'."""
 
     objective: str = 'count'
     """What the search MAXIMISES, summed over placed flakes:

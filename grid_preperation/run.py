@@ -38,6 +38,15 @@ except ImportError:
 
 import cv2
 
+try:  # progress/stop hooks for a front end (pipeline_progress.py at the repo root); no-ops otherwise
+    from pipeline_progress import check_stop as _check_stop, emit as _progress
+except ImportError:  # pragma: no cover -- module used outside the repo root
+    def _progress(*_a, **_k) -> None:
+        pass
+
+    def _check_stop() -> None:
+        pass
+
 SUPPORTED_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp'}
 
 
@@ -310,13 +319,18 @@ def run(input_folder: Path, config: CifExportConfig, output_folder: Path | None 
     # every image's marker positions before Phase B (below) ever touches
     # calibration/CIF output -- see markers.MarkerStageResult and
     # grid_preperation.ui.
-    stage_results = [
-        _detect_markers_for_image(
+    stage_results = []
+    _progress('stage', stage='grid_markers', state='start', n=len(image_paths))
+    for i, img_path in enumerate(image_paths, 1):
+        _check_stop()
+        stage = _detect_markers_for_image(
             img_path, config, detection, reconstructed_dir, flakes_dir, cif_dir,
             otsu_mask_dir, marker_centers_dir, overrides_dir,
         )
-        for img_path in image_paths
-    ]
+        stage_results.append(stage)
+        _progress('image', stage='grid_markers', i=i, n=len(image_paths), image=img_path.name,
+                  status='alert' if stage.source == 'failed' else 'ok',
+                  detail=stage.error if stage.source == 'failed' else stage.source)
 
     ui.maybe_review_alignment(stage_results, overrides_dir, config)
 
@@ -324,7 +338,9 @@ def run(input_folder: Path, config: CifExportConfig, output_folder: Path | None 
     # marker position (auto-detected, manually overridden just now, or
     # still failed).
     results = []
-    for stage in stage_results:
+    _progress('stage', stage='grid', state='start', n=len(stage_results))
+    for i, stage in enumerate(stage_results, 1):
+        _check_stop()
         result = _finish_image(
             stage, config, detection, cif_dir, working_template_path, palette, flakes_dir, overrides_dir,
         )
@@ -334,6 +350,10 @@ def run(input_folder: Path, config: CifExportConfig, output_folder: Path | None 
             print(f"  {stage.img_path.name}: {result['num_polygons']} polygon(s){placed_note}")
         else:
             print(f"  {stage.img_path.name}: ALERT - {result['reason']}")
+        _progress('image', stage='grid', i=i, n=len(stage_results), image=stage.img_path.name,
+                  status=result['status'],
+                  detail=(f"{result['num_polygons']} polygon(s)" + (f", placed at {result['grid_id']}" if result['placed'] else ''))
+                  if result['status'] == 'ok' else result['reason'])
 
     with open(output_folder / 'cif_export_results.json', 'w') as f:
         json.dump(results, f, indent=2)

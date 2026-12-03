@@ -30,7 +30,7 @@
   "search": {
     "_comment": "How flakes are chosen for contacts. 'objective' sets WHAT is maximised; flake_order / option_order / tie_break_by_score only steer the search (try-order), they never change the objective.",
     "_comment_strategy": "options: \"search\" (DFS branch-and-bound over every flake's Hall/Ring options) | \"greedy\" (original one-pass placement in score order: all Hall attempts, then Ring)",
-    "strategy": "search",
+    "strategy": "greedy",
     "_comment_objective": "options: \"count\" (number of placed flakes) | \"score\" (sum of placed flakes' scores) | \"weighted\" (count_weight + score_weight * flake_score - distance penalty, per placed flake)",
     "objective": "count",
     "_comment_flake_order": "options: \"score\" (highest score first) | \"loaded\" (file order: image name, then flake number). Heuristic only.",

@@ -40,6 +40,15 @@ import numpy as np
 
 from .config import DetectionConfig
 
+try:  # progress/stop hooks for a front end (pipeline_progress.py at the repo root); no-ops otherwise
+    from pipeline_progress import check_stop as _check_stop, emit as _progress
+except ImportError:  # pragma: no cover -- module used outside the repo root
+    def _progress(*_a, **_k) -> None:
+        pass
+
+    def _check_stop() -> None:
+        pass
+
 
 SUPPORTED_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp'}
 
@@ -717,7 +726,9 @@ def detect_flakes(
     print(f"Processing {len(image_paths)} images...")
 
     results: list[ImageResult] = []
-    for img_path in image_paths:
+    _progress('stage', stage='detection', state='start', n=len(image_paths))
+    for i, img_path in enumerate(image_paths, 1):
+        _check_stop()
         result = _process_image(img_path, config, annotated_dir)
         # result.flakes now holds EVERY scored candidate (see _process_image),
         # not just chosen ones -- gate/summarize on chosen so non-interactive
@@ -741,6 +752,10 @@ def detect_flakes(
             if result.dark_spots:
                 parts.append(f"{len(result.dark_spots)} dark spot(s)")
             print(f"  {img_path.name}: {', '.join(parts)}")
+        n_chosen = len(chosen_flakes)
+        _progress('image', stage='detection', i=i, n=len(image_paths), image=img_path.name,
+                  status='ok' if n_chosen else 'none',
+                  detail=f"{n_chosen} flake(s)" if result is not None else 'could not read image')
 
     results.sort(key=lambda r: r.best_score, reverse=True)
 

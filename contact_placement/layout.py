@@ -90,9 +90,10 @@ def _committed_geometry(mode: Literal['hall', 'ring'], result: HallResult | Ring
 
 def place_all(config: ContactPlacementConfig) -> list[PlacementResult]:
     """
-    With config.search.strategy == 'search' (the default), delegates to
+    With config.search.strategy == 'search', delegates to
     search.place_all_search, which chooses each flake's Hall/Ring option
-    (or none) to maximise config.search.objective. With 'greedy':
+    (or none) to maximise config.search.objective. With 'greedy' (the
+    default):
 
     Run Hall (up to config.num_halls_to_try attempts, in descending-score
     order, skipping flakes below config.min_flake_length_for_hall /

@@ -68,6 +68,15 @@ from .geometry import ChipBounds, collides, largest_inscribed_rectangle
 from .hall import HallResult, place_hall
 from .ring import RingResult, place_ring
 
+try:  # progress/stop hooks for a front end (pipeline_progress.py at the repo root); no-ops otherwise
+    from pipeline_progress import check_stop as _check_stop, emit as _progress
+except ImportError:  # pragma: no cover -- module used outside the repo root
+    def _progress(*_a, **_k) -> None:
+        pass
+
+    def _check_stop() -> None:
+        pass
+
 
 @dataclass(frozen=True)
 class Option:
@@ -145,6 +154,9 @@ class _Searcher:
         half = max(config.hall.work_area, config.ring.work_area) / 2 + pad_reach + self.spacing + 10.0
         self.flakes: list[_Flake] = []
         for i, (c, body) in enumerate(zip(candidates, bodies)):
+            _check_stop()
+            _progress('image', stage='contacts_options', i=i + 1, n=len(candidates),
+                      image=f"{c.image}#{c.flake_index}", status='ok', detail='trying options alone')
             cx, cy = body.centroid.x, body.centroid.y
             near = [bodies[j] for j in tree.query(box(cx - half, cy - half, cx + half, cy + half)) if j != i]
             local = unary_union(near) if near else ShapelyPolygon()
@@ -455,7 +467,10 @@ def place_all_search(config: ContactPlacementConfig, candidates, chip_bounds: Ch
     remaining_steps = config.search.max_steps
     remaining_size = sum(len(c) for c in clusters if len(c) > 1)
     total_value, total_score, proven = 0.0, 0.0, 0
-    for cl in clusters:
+    for ci, cl in enumerate(clusters, 1):
+        _check_stop()
+        _progress('image', stage='contacts_search', i=ci, n=len(clusters), image=f"cluster {ci}",
+                  status='ok', detail=f"{len(cl)} flake(s)")
         if len(cl) > 1:
             budget = max(1, int(remaining_steps * len(cl) / remaining_size)) if remaining_size else 0
             remaining_size -= len(cl)

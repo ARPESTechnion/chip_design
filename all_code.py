@@ -27,6 +27,13 @@ Usage examples:
   # Keep the master-template placement but skip the contact_placement stage
   python all_code.py --input_folder flakes/all --no-contacts
 
+  # Rerun only the later stages on an existing output folder
+  python all_code.py --config config/TS34001.json -o runs/TS34001 --from-stage grid
+  python all_code.py --config config/TS34001.json -o runs/TS34001 --from-stage contacts
+
+  # Open the GUI instead (needs PySide6; the pipeline itself never does)
+  python all_code.py --gui --config config/TS34001.json
+
 Each stage's own settings (color ranges, marker thresholds, channels_model
 paths, contact geometry, etc.) live in that stage's own config file -- see
 flake_detection/config.py, grid_preperation/config.py, and
@@ -56,6 +63,14 @@ from flake_detection.detector import SUPPORTED_EXTENSIONS, detect_flakes
 from flake_detection.ui import maybe_review
 from grid_preperation.config import CifExportConfig
 from grid_preperation.run import run as run_grid_preperation
+from pipeline_progress import PipelineStopped, emit, stop_file
+
+STAGES = ('detection', 'grid', 'contacts')
+TEMPLATE_SNAPSHOT_DIR = 'template_snapshot'
+"""Subfolder of cif_export_results/ holding the working template as it was
+right after grid_preperation (before contacts were spliced in), saved with a
+.bak suffix so contact_placement's find_working_template still sees exactly
+one .cif in cif_export_results/. --from-stage contacts restores it first."""
 
 _DEFAULT_PIPELINE_CONFIG_PATH = "config/pipeline_config.json"
 
@@ -154,17 +169,28 @@ def _build_parser() -> argparse.ArgumentParser:
                          '--interactive. Still requires --interactive (or the config file\'s '
                          'PipelineConfig.interactive) to also be on for the alignment review window to '
                          'actually appear -- the master switch always has the final say.')
+    p.add_argument('--from-stage', choices=STAGES, default='detection',
+                    help='Start at this stage, reusing the earlier stages\' output already in --output: '
+                         '"grid" reuses flake_detection_results/results.json; "contacts" reuses '
+                         'cif_export_results/ and first restores the working template from the snapshot '
+                         'taken after grid_preperation, so contacts are never spliced in twice. '
+                         'Default: detection (the full pipeline).')
+    p.add_argument('--gui', action='store_true',
+                    help='Open the FlakeForge GUI (needs PySide6) with this --config preselected, '
+                         'instead of running headless.')
     return p
 
 
-def _finish_timing(output_folder: Path, timings: dict, pipeline_start: float, n_images_input: int) -> None:
+def _finish_timing(output_folder: Path, timings: dict, pipeline_start: float, n_images_input: int,
+                   from_stage: str = 'detection', stopped: bool = False) -> None:
     """Stamps `timings` with the total elapsed since `pipeline_start`,
     prints a one-line-per-stage summary, and writes timing.json to
-    output_folder -- called right before EVERY return point in
-    run_pipeline (there are 3: no qualifying flakes, no_placement/
-    no_contacts, and normal completion), so a timing.json always exists
+    output_folder -- called once at the end of run_pipeline, whether the
+    run completed, ended early (no qualifying flakes, --no-placement /
+    --no-contacts) or was stopped, so a timing.json always exists
     reflecting exactly how far the run actually got, never only on full
-    completion. Also stamps started_at/finished_at (wall-clock timestamps,
+    completion. A --from-stage rerun carries over the skipped stages'
+    times from the timing.json already there. Also stamps started_at/finished_at (wall-clock timestamps,
     not just elapsed duration) -- useful for correlating a run against
     other timestamped things afterward (e.g. cache file mtimes) without
     having to remember to note the time yourself before kicking it off.
@@ -174,6 +200,21 @@ def _finish_timing(output_folder: Path, timings: dict, pipeline_start: float, n_
     warmup-discard average like those (this measures one real end-to-end
     run of the actual CLI entry point, not a benchmark loop)."""
     finished_at = datetime.now()
+    timing_path = output_folder / 'timing.json'
+    if from_stage != 'detection' and timing_path.exists():
+        # A partial rerun: keep the earlier stages' times from the run whose
+        # output it reuses, so timing.json still describes the whole result.
+        # total_seconds stays this invocation's own wall-clock time.
+        previous = json.loads(timing_path.read_text())
+        keys = {'detection': 'flake_detection_seconds', 'grid': 'grid_preperation_seconds'}
+        for stage in STAGES[:STAGES.index(from_stage)]:
+            if keys[stage] in previous:
+                timings[keys[stage]] = previous[keys[stage]]
+        if not n_images_input:  # rerun without --input_folder: the original run's count still applies
+            n_images_input = previous.get('n_images_input', 0)
+    timings['from_stage'] = from_stage
+    if stopped:
+        timings['stopped'] = True
     timings['total_seconds'] = round(time.perf_counter() - pipeline_start, 2)
     timings['n_images_input'] = n_images_input
     if n_images_input:
@@ -190,9 +231,37 @@ def _finish_timing(output_folder: Path, timings: dict, pipeline_start: float, n_
     print(f"  finished at: {timings['finished_at']}")
 
     output_folder.mkdir(parents=True, exist_ok=True)
-    with open(output_folder / 'timing.json', 'w') as f:
+    with open(timing_path, 'w') as f:
         json.dump(timings, f, indent=2)
-    print(f"  -> {output_folder / 'timing.json'}")
+    print(f"  -> {timing_path}")
+
+
+def _selected_from_results_json(detection_folder: Path) -> list[Path]:
+    """Images with at least one chosen flake, from a previous run's
+    flake_detection_results/results.json (kept in sync by the review UI)."""
+    results_path = detection_folder / 'results.json'
+    if not results_path.exists():
+        raise FileNotFoundError(f"--from-stage grid needs {results_path} from an earlier detection run")
+    data = json.loads(results_path.read_text())
+    return [Path(r['image_path']) for r in data if any(f.get('chosen') for f in r['flakes'])]
+
+
+def _remove_stale_outputs(cif_export_dir: Path, staged_stems: set[str]) -> None:
+    """grid_preperation clears each image's own old output before redoing it,
+    but not the output of images that are no longer staged at all (e.g. after
+    a detection config change) -- and contact_placement reads EVERY
+    flakes/*.json, so those leftovers would get contacts. Remove them."""
+    removed = 0
+    for sub, suffix in (('flakes', '.json'), ('cif', '.cif'), ('marker_centers', '.png')):
+        d = cif_export_dir / sub
+        if not d.is_dir():
+            continue
+        for f in d.glob(f'*{suffix}'):
+            if f.stem not in staged_stems:
+                f.unlink()
+                removed += 1
+    if removed:
+        print(f"Removed {removed} stale per-image output file(s) of images not staged in this run.")
 
 
 def run_pipeline(
@@ -206,6 +275,7 @@ def run_pipeline(
     interactive: bool = False,
     detection_interactive: bool = False,
     grid_interactive: bool = False,
+    from_stage: str = 'detection',
 ) -> tuple[list, list[dict], list[dict]]:
     """Run flake_detection, then grid_preperation, then contact_placement.
     Returns (flake_detection_results, grid_preperation_results,
@@ -216,12 +286,53 @@ def run_pipeline(
     CLI overrides (see --interactive/--detection_interactive/
     --grid_interactive): each forces the corresponding config flag ON for
     this run only, never OFF -- a config file that already has it on is
-    left alone."""
+    left alone.
+
+    from_stage ('detection' | 'grid' | 'contacts') skips the earlier stages
+    and reuses their output already in output_folder (see --from-stage)."""
+    if from_stage not in STAGES:
+        raise ValueError(f"from_stage must be one of {STAGES}, got {from_stage!r}")
     pipeline_start = time.perf_counter()
     timings: dict = {}
-    input_folder = Path(input_folder)
-    output_folder = Path(output_folder) if output_folder is not None else input_folder / 'pipeline_results'
-    n_images_input = sum(1 for p in input_folder.iterdir() if p.suffix.lower() in SUPPORTED_EXTENSIONS)
+    if output_folder is None:
+        if input_folder is None:
+            raise ValueError("need an output folder (or an input folder to put pipeline_results/ in)")
+        output_folder = Path(input_folder) / 'pipeline_results'
+    output_folder = Path(output_folder)
+    n_images_input = 0
+    if input_folder is not None and Path(input_folder).is_dir():
+        input_folder = Path(input_folder)
+        n_images_input = sum(1 for p in input_folder.iterdir() if p.suffix.lower() in SUPPORTED_EXTENSIONS)
+    elif from_stage == 'detection':
+        raise FileNotFoundError(f"input folder not found: {input_folder}")
+
+    stop = stop_file()
+    if stop is not None:
+        stop.unlink(missing_ok=True)  # a stale request from an earlier run
+    emit('run', state='start', from_stage=from_stage, output=str(output_folder))
+    try:
+        results = _run_stages(
+            input_folder, pipeline_config, output_folder, template_override, no_placement, no_contacts,
+            keep_template, interactive, detection_interactive, grid_interactive, from_stage, timings,
+        )
+    except PipelineStopped:
+        print("\nStopped on request.")
+        _finish_timing(output_folder, timings, pipeline_start, n_images_input, from_stage, stopped=True)
+        emit('run', state='stopped')
+        raise
+    except Exception as e:
+        emit('run', state='error', message=f"{type(e).__name__}: {e}")
+        raise
+    _finish_timing(output_folder, timings, pipeline_start, n_images_input, from_stage)
+    emit('run', state='done')
+    return results
+
+
+def _run_stages(
+    input_folder, pipeline_config, output_folder, template_override, no_placement, no_contacts,
+    keep_template, interactive, detection_interactive, grid_interactive, from_stage, timings,
+):
+    """run_pipeline's body: the three stages, from `from_stage` on."""
 
     if interactive:
         pipeline_config.interactive = True
@@ -233,33 +344,49 @@ def run_pipeline(
         # Master switch off -- never pop flake_detection's review window for
         # this run, regardless of what its own config file says.
         detection_config.interactive_review = False
-    print(f"=== Stage 1/3: flake_detection (config: {pipeline_config.flake_detection_config_path}) ===")
     detection_folder = output_folder / 'flake_detection_results'
-    stage_start = time.perf_counter()
-    detection_results = detect_flakes(input_folder, detection_config, detection_folder)
-
-    maybe_review(detection_results, detection_folder, detection_config)
-    # Timed through the end of the (optional) review window, not just
-    # detect_flakes itself -- interactive_review time is real wall-clock
-    # this run spent in Stage 1, whether or not a human sat through it.
-    timings['flake_detection_seconds'] = round(time.perf_counter() - stage_start, 2)
-
-    # any(f.chosen ...), not just `r.flakes` truthy -- a review pass can
-    # reject every flake in an image without emptying its flakes list (see
-    # FlakeMetrics.chosen), so a plain non-empty check would still stage
-    # that image for grid_preperation.
-    selected = [r for r in detection_results if any(f.chosen for f in r.flakes)]
-    if not selected:
-        print("\nNo images with qualifying flakes -- nothing to pass to grid_preperation.")
-        _finish_timing(output_folder, timings, pipeline_start, n_images_input)
-        return detection_results, [], []
-
     staging_dir = output_folder / 'selected_for_grid_preperation'
-    staging_dir.mkdir(parents=True, exist_ok=True)
-    for r in selected:
-        src = Path(r.image_path)
-        shutil.copy2(src, staging_dir / src.name)
-    print(f"\n{len(selected)} image(s) with qualifying flakes -> staged in {staging_dir}")
+    cif_export_dir = output_folder / 'cif_export_results'
+    detection_results: list = []
+    export_results: list[dict] = []
+    selected_paths: list[Path] = []
+
+    if from_stage == 'detection':
+        print(f"=== Stage 1/3: flake_detection (config: {pipeline_config.flake_detection_config_path}) ===")
+        emit('stage', stage='detection_all', state='start')
+        stage_start = time.perf_counter()
+        detection_results = detect_flakes(input_folder, detection_config, detection_folder)
+
+        maybe_review(detection_results, detection_folder, detection_config)
+        # Timed through the end of the (optional) review window, not just
+        # detect_flakes itself -- interactive_review time is real wall-clock
+        # this run spent in Stage 1, whether or not a human sat through it.
+        timings['flake_detection_seconds'] = round(time.perf_counter() - stage_start, 2)
+        emit('stage', stage='detection_all', state='end', seconds=timings['flake_detection_seconds'])
+
+        # any(f.chosen ...), not just `r.flakes` truthy -- a review pass can
+        # reject every flake in an image without emptying its flakes list (see
+        # FlakeMetrics.chosen), so a plain non-empty check would still stage
+        # that image for grid_preperation.
+        selected_paths = [Path(r.image_path) for r in detection_results if any(f.chosen for f in r.flakes)]
+    elif from_stage == 'grid':
+        print(f"=== Stage 1/3: flake_detection -- skipped (--from-stage grid), "
+              f"using {detection_folder / 'results.json'} ===")
+        selected_paths = _selected_from_results_json(detection_folder)
+
+    if from_stage in ('detection', 'grid'):
+        if not selected_paths:
+            print("\nNo images with qualifying flakes -- nothing to pass to grid_preperation.")
+            return detection_results, [], []
+
+        # Start from an empty staging folder: images staged by an earlier run
+        # (with a different detection config) must not be processed again.
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir)
+        staging_dir.mkdir(parents=True)
+        for src in selected_paths:
+            shutil.copy2(src, staging_dir / src.name)
+        print(f"\n{len(selected_paths)} image(s) with qualifying flakes -> staged in {staging_dir}")
 
     export_config = CifExportConfig.load(pipeline_config.grid_preperation_config_path)
     if template_override is not None:
@@ -312,23 +439,43 @@ def run_pipeline(
     # grid_preperation never touches) makes every run of THIS file
     # self-contained by default, matching how someone actually expects
     # "run it again" to behave for a one-shot full-pipeline entry point.
-    cif_export_dir = output_folder / 'cif_export_results'
-    if not keep_template and export_config.template_cif_path is not None:
-        working_template_path = cif_export_dir / Path(export_config.template_cif_path).name
-        if working_template_path.exists():
-            working_template_path.unlink()
-            print(f"Reset working template copy (removed stale {working_template_path}; "
-                  f"pass --keep-template to accumulate onto it instead).")
+    working_template_path = (cif_export_dir / Path(export_config.template_cif_path).name
+                             if export_config.template_cif_path is not None else None)
+    snapshot_path = (cif_export_dir / TEMPLATE_SNAPSHOT_DIR / (working_template_path.name + '.bak')
+                     if working_template_path is not None else None)
 
-    print(f"\n=== Stage 2/3: grid_preperation (config: {pipeline_config.grid_preperation_config_path}) ===")
-    stage_start = time.perf_counter()
-    export_results = run_grid_preperation(staging_dir, export_config, cif_export_dir)
-    timings['grid_preperation_seconds'] = round(time.perf_counter() - stage_start, 2)
+    if from_stage in ('detection', 'grid'):
+        if not keep_template:
+            if working_template_path is not None and working_template_path.exists():
+                working_template_path.unlink()
+                print(f"Reset working template copy (removed stale {working_template_path}; "
+                      f"pass --keep-template to accumulate onto it instead).")
+            _remove_stale_outputs(cif_export_dir, {p.stem for p in selected_paths})
+
+        print(f"\n=== Stage 2/3: grid_preperation (config: {pipeline_config.grid_preperation_config_path}) ===")
+        emit('stage', stage='grid_all', state='start')
+        stage_start = time.perf_counter()
+        export_results = run_grid_preperation(staging_dir, export_config, cif_export_dir)
+        timings['grid_preperation_seconds'] = round(time.perf_counter() - stage_start, 2)
+        emit('stage', stage='grid_all', state='end', seconds=timings['grid_preperation_seconds'])
+
+        if working_template_path is not None and working_template_path.exists():
+            snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(working_template_path, snapshot_path)
+    else:
+        print("=== Stages 1-2: skipped (--from-stage contacts) ===")
+        if no_placement or working_template_path is None:
+            raise ValueError("--from-stage contacts needs a working template (not with --no-placement)")
+        if not snapshot_path.exists():
+            raise FileNotFoundError(
+                f"no template snapshot at {snapshot_path} -- that output folder was made before snapshots "
+                f"existed; rerun it once with --from-stage grid")
+        shutil.copy2(snapshot_path, working_template_path)
+        print(f"Restored working template from {snapshot_path} (as it was before contacts were spliced in)")
 
     if no_placement or no_contacts:
         reason = "--no-placement (no working template to splice contacts into)" if no_placement else "--no-contacts"
         print(f"\nSkipping contact_placement ({reason}).")
-        _finish_timing(output_folder, timings, pipeline_start, n_images_input)
         return detection_results, export_results, []
 
     contact_config = ContactPlacementConfig.load(pipeline_config.contact_placement_config_path)
@@ -336,17 +483,24 @@ def run_pipeline(
     contact_config.output_dir = None  # default: <cif_export_dir>/contact_placement_results/
 
     print(f"\n=== Stage 3/3: contact_placement (config: {pipeline_config.contact_placement_config_path}) ===")
+    emit('stage', stage='contacts', state='start')
     stage_start = time.perf_counter()
     contact_results = run_contact_placement(contact_config)
     timings['contact_placement_seconds'] = round(time.perf_counter() - stage_start, 2)
-
-    _finish_timing(output_folder, timings, pipeline_start, n_images_input)
+    emit('stage', stage='contacts', state='end', seconds=timings['contact_placement_seconds'])
     return detection_results, export_results, contact_results
 
 
 def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
+
+    if args.gui:
+        try:
+            from gui.app import main as gui_main
+        except ImportError as e:
+            parser.error(f"--gui needs PySide6 ({e}); install it with: python -m pip install PySide6")
+        raise SystemExit(gui_main(profile=args.config if args.config.exists() else None))
 
     pipeline_config = (
         PipelineConfig.load(args.config) if args.config.exists() else PipelineConfig()
@@ -355,19 +509,22 @@ def main() -> None:
     input_folder = args.input_folder or (
         Path(pipeline_config.input_folder) if pipeline_config.input_folder else None
     )
-    if input_folder is None:
+    if input_folder is None and (args.from_stage == 'detection' or args.output_folder is None):
         parser.error(
             "no input folder given -- pass --input_folder or set input_folder in "
             f"{args.config}"
         )
 
-    run_pipeline(
-        input_folder, pipeline_config, args.output_folder,
-        template_override=args.template, no_placement=args.no_placement, no_contacts=args.no_contacts,
-        keep_template=args.keep_template,
-        interactive=args.interactive, detection_interactive=args.detection_interactive,
-        grid_interactive=args.grid_interactive,
-    )
+    try:
+        run_pipeline(
+            input_folder, pipeline_config, args.output_folder,
+            template_override=args.template, no_placement=args.no_placement, no_contacts=args.no_contacts,
+            keep_template=args.keep_template,
+            interactive=args.interactive, detection_interactive=args.detection_interactive,
+            grid_interactive=args.grid_interactive, from_stage=args.from_stage,
+        )
+    except PipelineStopped:
+        raise SystemExit(3)
 
 
 if __name__ == '__main__':

@@ -30,6 +30,15 @@ import json
 import sys
 from pathlib import Path
 
+try:  # progress/stop hooks for a front end (pipeline_progress.py at the repo root); no-ops otherwise
+    from pipeline_progress import check_stop as _check_stop, emit as _progress
+except ImportError:  # pragma: no cover -- module used outside the repo root
+    def _progress(*_a, **_k) -> None:
+        pass
+
+    def _check_stop() -> None:
+        pass
+
 try:
     from .cif_export import find_working_template, place_in_cif, write_placement_cif
     from .config import ContactPlacementConfig
@@ -82,6 +91,9 @@ def run(config: ContactPlacementConfig) -> list[dict]:
     print("Placing contacts...")
     results = place_all(config)
     placed = [r for r in results if r.mode is not None]
+    _progress('summary', stage='contacts', candidates=len(results), placed=len(placed),
+              hall=sum(1 for r in placed if r.mode == 'hall'), ring=sum(1 for r in placed if r.mode == 'ring'),
+              strategy=config.search.strategy)
     print(f"{len(placed)}/{len(results)} flakes placed "
           f"({sum(1 for r in placed if r.mode == 'hall')} hall, "
           f"{sum(1 for r in placed if r.mode == 'ring')} ring)")

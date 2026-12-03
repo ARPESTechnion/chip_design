@@ -228,6 +228,7 @@ class TestDeterminism(unittest.TestCase):
             self.skipTest(f"no saved output at {grid_dir}")
         cfg = ContactPlacementConfig.load(CONFIG_DIR / 'TaS2005.json')
         cfg.grid_preperation_output_dir = str(grid_dir)
+        cfg.search.strategy = 'search'
         runs = []
         for _ in range(2):
             with redirect_stdout(io.StringIO()):
