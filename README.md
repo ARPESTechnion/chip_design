@@ -2,8 +2,33 @@
 
 Automates finding candidate 2D-material flakes in chip microscope images and
 exporting their geometry as CIF polygons, placed into a master chip template
-for fabrication (electron-beam lithography). Built to replace the manual
-steps of the legacy MATLAB tool `GDS_Code.m`.
+for fabrication (electron-beam lithography).
+
+**Paper**: O. Berman and I. Mangel, *FlakeForge: automated lithography-ready
+device layout from optical images of exfoliated van der Waals flakes*,
+arXiv:2611.29509 (2026) — https://arxiv.org/abs/2611.29509
+
+**Materials** (trained model and a toy dataset of optical images for trying
+the pipeline):
+https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=drive_link
+
+## What it produces
+
+From optical images of a chip, the pipeline finds usable flakes, fits a device
+to each one and routes its contacts to bond pads, writing a lithography-ready
+layout. The images below are exported layouts, viewed in mask layout software.
+Blue: etch mask; red: contacts (fine e-beam exposure); green: traces and bond
+pads (coarse exposure); the flake shows through underneath.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/hall_bar.png" height="300"><br><b>Hall bar</b>: two current and six voltage contacts, fitted to the flake</td>
+    <td align="center"><img src="docs/images/lp_ring.png" height="300"><br><b>Little-Parks ring</b>: two current and two voltage contacts</td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/images/chip_layout.png" width="800"><br><b>Chip scale</b>: devices on different flakes, each routed to its own bond pads without collisions</td>
+  </tr>
+</table>
 
 The pipeline has four parts, each independently runnable:
 
@@ -20,7 +45,7 @@ The pipeline has four parts, each independently runnable:
    number of contacted flakes (configurable — see below).
 4. **`channels_model`** — a small trained model, used internally by
    `grid_preperation`, that imitates the manual "which color layers are real
-   content" decision `GDS_Code.m`'s operator used to make by hand. You don't
+   content" decision an expert used to make by hand. You don't
    normally interact with it directly — see the bottom of this README.
 
 `all_code.py` runs all of this end to end. Each stage can also be run on its
@@ -67,8 +92,8 @@ MATLAB, or the version it installs doesn't match, install it by hand:
 `venv\Scripts\python.exe -m pip install matlabengine==<version>` — release
 `R20YYa` → `YY.1`, `R20YYb` → `YY.2` (e.g. `R2026a` → `26.1`).
 
-**Trained model**: download it from
-**https://drive.google.com/drive/folders/1UgtzAjijtjCXCGo_lJOhxZYN9KE9eSsn?usp=drive_link**
+**Trained model**: download it from the materials folder
+**https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=drive_link**
 and place the files at `channels_model/outputs/` (you should end up with
 `channels_model/outputs/channels_model.onnx`). It's not in git — see
 `.gitignore`.
