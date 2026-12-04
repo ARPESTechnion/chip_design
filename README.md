@@ -12,6 +12,28 @@ arXiv:2611.29509 (2026) — https://arxiv.org/abs/2611.29509
 the pipeline):
 https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=drive_link
 
+## Contents
+
+- [What it produces](#what-it-produces)
+- [Setup](#setup)
+- [Using the GUI](#using-the-gui)
+  - [Run](#run) · [Configuration](#configuration-tab) · [Detection test](#detection-test) · [Results](#results) · [History](#history) · [Chip & Grid](#chip--grid)
+- [Configuration](#configuration)
+  - [Top-level pipeline config](#configpipeline_configjson-top-level)
+  - [`flake_detection`'s config](#flake_detections-config-eg-flake_detectionconfigorange_flakes_tunedjson)
+  - [`grid_preperation`'s config](#grid_preperations-config-eg-grid_preperationconfigexample_configjson)
+  - [`contact_placement`'s config](#contact_placements-config-eg-contact_placementconfigexample_configjson)
+- [Running the full pipeline](#running-the-full-pipeline)
+  - [Rerunning from a later stage](#rerunning-from-a-later-stage)
+- [Running `flake_detection` alone](#running-flake_detection-alone)
+  - [Interactive review](#interactive-review)
+- [Running `grid_preperation` alone](#running-grid_preperation-alone)
+  - [Interactive alignment](#interactive-alignment)
+- [Running `contact_placement` alone](#running-contact_placement-alone)
+- [`channels_model`](#channels_model)
+- [Tests](#tests)
+- [Repo layout](#repo-layout)
+
 ## What it produces
 
 From optical images of a chip, the pipeline finds usable flakes, fits a device
@@ -41,15 +63,18 @@ The pipeline has four parts, each independently runnable:
 3. **`contact_placement`** — for the placed flakes: designs electrical
    contacts (Hall bar or Ring), their cutting mask, and the external bond
    pads with straight connecting arms, then splices them into the same chip
-   CIF. Which flakes get contacts is chosen by a search that maximises the
-   number of contacted flakes (configurable — see below).
+   CIF. By default flakes get contacts in one pass in score order; an
+   optional search that maximises the number of contacted flakes is an
+   advanced setting (see the `contact_placement` config below).
 4. **`channels_model`** — a small trained model, used internally by
    `grid_preperation`, that imitates the manual "which color layers are real
    content" decision an expert used to make by hand. You don't
    normally interact with it directly — see the bottom of this README.
 
 `all_code.py` runs all of this end to end. Each stage can also be run on its
-own (e.g. to re-export CIFs without re-running detection).
+own (e.g. to re-export CIFs without re-running detection). A desktop GUI
+runs, configures and inspects the same pipeline (see
+[Using the GUI](#using-the-gui)); everything still works headless without it.
 
 ## Setup
 
@@ -74,6 +99,9 @@ pip install -r requirements.txt
 `requirements.txt` pins CUDA-specific `torch`/`torchvision` wheels via
 `--extra-index-url` — edit that line first if you're not on CUDA 12.4, or
 just accept CPU-only wheels.
+
+`requirements.txt` also installs `PySide6`, which only the GUI uses. The
+pipeline never imports it, so headless runs work without it.
 
 **MATLAB**: `grid_preperation` calls MATLAB's real `rgb2ind` (via the
 `matlabengine` package) to compute color clusters — a from-scratch Python
@@ -102,6 +130,118 @@ and place the files at `channels_model/outputs/` (you should end up with
 tracked in git. Make sure you have your own copy at that path (or point
 `template_cif_path` at wherever yours lives — see Configuration below)
 before running placement.
+
+## Using the GUI
+
+```
+python -m gui                                  # opens the last profile used
+python all_code.py --gui -c config/TS34001.json  # opens with this profile selected
+```
+
+The GUI is a front end only. It runs `all_code.py` as a separate process and
+edits the same config files, so a run from the GUI and the same run from the
+command line give the same output. The review windows (flake review, marker
+alignment) still open from the pipeline as described below.
+
+A **profile** is one top-level pipeline config (`config/<dataset>.json`)
+together with the three stage configs it points to. You pick it in the Run
+tab, and every other tab follows it.
+
+### Run
+
+![Run tab](docs/images/gui_run.png)
+
+- **Pre-flight checks** run before anything else and turn Run off while one
+  fails. They check that the Python environment imports `matlab.engine` and
+  `onnxruntime`, that the input folder exists, and that every image name is a
+  grid ID. Names like `AR1.png` are flagged because they always fail
+  calibration. They also check that the stage configs load, that the
+  `channels_model` model and the template CIF exist, and that the output
+  folder is writable. A folder that already holds results gives a warning.
+- **Run full pipeline**, **Rerun from grid prep** (reuses the detection
+  results) and **Rerun contacts only** (reuses grid prep, which is most of the
+  runtime). See [Rerunning from a later stage](#rerunning-from-a-later-stage).
+- **Stop** ends the run cleanly after the current image, so MATLAB shuts down
+  normally. If the run hasn't stopped after 60 s, it is killed.
+- Progress bars per stage, a status table per image (detection, markers,
+  calibration; alerts in red with their reason) and the live log, which can
+  be filtered to alerts only.
+- **Open in CleWin** opens the output layout with the `.cif` file
+  association; **Open output folder** opens the folder.
+
+### Configuration tab
+
+![Configuration tab](docs/images/gui_configuration.png)
+
+One form per stage, generated from the config classes, so a new config field
+appears without any GUI change. Hovering a field shows its description, unit
+and default. Values that differ from the default are highlighted and have a
+reset button, and unsaved edits are marked with •. Fields that only matter
+when tuning are hidden until you tick **Show advanced**; the placement search
+settings are among them, and are greyed out unless `strategy` is `search`.
+Colour ranges are edited in the common HSV scale (H 0–360, S/V 0–100) and
+have **Pick from image…**, which sets the range from a rectangle you drag
+over a sample image.
+
+**Save changes** writes only the values you edited into the existing JSON
+file, keeping its `_comment` keys, order and layout. **Save as new profile…**
+copies the profile's four config files under a new name. If a stage config is
+shared by several profiles, the form says so.
+
+### Detection test
+
+![Detection test tab](docs/images/gui_detection_test.png)
+
+Runs flake detection on one image, inside the GUI (no MATLAB, no output
+folder), in under a second. Every parameter change reruns it, so you can
+watch what a threshold does. The annotated image uses the colours of
+[Running `flake_detection` alone](#running-flake_detection-alone), and the
+table lists every size-passing candidate with its scores. **Apply to
+profile** saves the edited values into the profile's detection config, the
+same way the Configuration tab does.
+
+### Results
+
+![Results tab](docs/images/gui_results.png)
+
+Opens an output folder (the last run's is loaded automatically): the summary
+counts and stage times, then one row per image with flakes chosen, best
+score, grid-prep status and reason, and contacts placed. Selecting an image
+shows its annotated detection image, input image, marker centres, Otsu mask
+or reconstruction (zoom with the wheel, double-click to fit) and its
+`scores/<stem>.txt`. **Rerun from grid prep with alignment review** reruns
+grid prep and contacts on this folder with the alignment window open, to
+place markers that were missed by hand.
+
+### History
+
+![History tab](docs/images/gui_history.png)
+
+Every run started from the GUI is recorded: profile, a copy of the four
+config files as they were when the run started, the command, the outcome,
+the stage times and the summary counts. The record is written to
+`<output>/run_info.json` and added to `run_history.jsonl` in the user's
+application data folder (`%LOCALAPPDATA%\FlakeForge\` on Windows). Runs made
+from the command line are not recorded.
+
+Select two runs and **Compare…** to see their counts side by side and every
+config value that differs between them:
+
+![Comparing two runs](docs/images/gui_compare.png)
+
+### Chip & Grid
+
+![Chip & Grid tab, zoomed in on the top-left corner of the chip](docs/images/gui_chip_grid.png)
+
+Draws the marker grid that calibration and placement assume, from the
+profile's configs: the 25 × 25 grid IDs at `grid_pitch_um`, column/row A at
+`placement_x_offset_um` / `placement_y_offset_um`, the chip edges read from
+the template CIF and the contact keep-out (`chip_border_margin_um`). Hovering
+shows a grid ID and its chip coordinate, which is where an image with that
+name is placed. Also shown: the crosshair template with its measured core,
+and warnings for the rightmost column (no right-hand marker, so images named
+there fail calibration) and for a grid that extends past the chip. It
+updates as you edit those fields in the Configuration tab.
 
 ## Configuration
 
@@ -234,12 +374,16 @@ field has a `"_comment_<field>"` entry right above it describing it and its
 allowed values (JSON has no `#` comments; keys starting with `_` are
 ignored when loading).
 
-**Which flakes get contacts — the `"search"` block.** What is maximised and
-what steers the search are separate settings:
+**Which flakes get contacts — the `"search"` block.** `strategy` picks the
+method. The default, `greedy`, places flakes in one pass in score order.
+`search` usually places more flakes (TS34001: 19 → 21) but can take minutes
+on a large chip; the GUI lists it under the advanced settings. The other
+fields below only apply with `search`. What is maximised and what steers the
+search are separate settings:
 
 | Field | Options (default first) | Meaning |
 |---|---|---|
-| `strategy` | `"search"`, `"greedy"` | `search`: depth-first branch-and-bound over every flake's Hall/Ring options. `greedy`: the original one pass in score order (all Hall attempts, then Ring). |
+| `strategy` | `"greedy"`, `"search"` | `greedy`: one pass in score order (all Hall attempts, then Ring). `search`: depth-first branch-and-bound over every flake's Hall/Ring options. |
 | `objective` | `"count"`, `"score"`, `"weighted"` | What is maximised: number of contacted flakes; sum of their scores; or `count_weight + score_weight·score − distance penalty` per flake. |
 | `flake_order` | `"score"`, `"loaded"` | Heuristic: order flakes are decided in (highest score first, or file order). |
 | `option_order` | `"distance"`, `"score"`, `"weighted"` | Heuristic: order a flake's options are tried in (farthest pad distance first, by score, or by weighted value). |
@@ -292,6 +436,8 @@ python all_code.py --input_folder flakes/all --no-contacts    # place flakes, sk
 python all_code.py --input_folder flakes/all --template my_master.cif
 python all_code.py --input_folder flakes/all --interactive --detection_interactive   # pop flake_detection's review window
 python all_code.py --input_folder flakes/all --interactive --grid_interactive        # pop grid_preperation's alignment window
+python all_code.py -c config/TS34001.json -o out --from-stage contacts   # redo contacts only (see below)
+python all_code.py -c config/TS34001.json --gui                          # open the GUI instead
 ```
 
 `--interactive`, `--detection_interactive`, and `--grid_interactive` are
@@ -312,8 +458,25 @@ placed flakes. Outputs land under:
 <output>/selected_for_grid_preperation/
 <output>/cif_export_results/          # per-image CIFs + working template copy + cif_export_results.json
 <output>/cif_export_results/contact_placement_results/   # contacts.cif + results.json
+<output>/cif_export_results/template_snapshot/           # the working template before contacts (for --from-stage contacts)
 <output>/timing.json                  # how long each stage took
+<output>/run_info.json                # runs started from the GUI only: profile, configs, outcome
 ```
+
+### Rerunning from a later stage
+
+`--from-stage grid` reuses the detection results already in `--output`
+(including choices saved in the review window) and reruns grid prep and
+contacts. `--from-stage contacts` reruns only contact placement: it first
+restores the working template from `template_snapshot/`, so contacts are
+never spliced in twice, and running it repeatedly gives the same layout. Use
+it after changing the `contact_placement` config. Both keep the earlier
+stages' times in `timing.json`. The default is `detection`, the full
+pipeline.
+
+A run can be stopped cleanly between images by creating the file named in
+the `FLAKEFORGE_STOP_FILE` environment variable; the pipeline then exits with
+code 3. The GUI's Stop button does this for you.
 
 A share path (`\\server\share\...`) passed on the command line must go
 through PowerShell, not bash — bash collapses the leading `\\`. Putting it in
@@ -481,7 +644,8 @@ entry per candidate flake: `mode` = `hall` / `ring` / `null` for no
 contacts, plus the Ring exit side, pad-distance level, and objective value),
 and splices the contacts into the working template. Re-running on the same
 folder splices a second copy on top — re-run on a fresh `grid_preperation`
-output (`all_code.py` resets the template for you unless `--keep-template`).
+output, or use `all_code.py --from-stage contacts`, which restores the
+template first (see [Rerunning from a later stage](#rerunning-from-a-later-stage)).
 
 Image file names must be the 2-letter grid cell of the image's top-left
 marker (e.g. `AR.png`); any other name (e.g. `AR1.png`) fails calibration in
@@ -506,11 +670,28 @@ This runs k-fold cross-validation, refits on all the data, and exports
 after changing the dataclass — merge new fields in by hand instead, or you'll
 overwrite hand-tuned values.
 
+## Tests
+
+```
+venv\Scripts\python.exe -m unittest discover -s tests                 # config saving, progress lines
+venv\Scripts\python.exe -m unittest discover -s contact_placement/tests
+$env:QT_QPA_PLATFORM = "offscreen"      # PowerShell; no window opens
+venv\Scripts\python.exe -m unittest gui.tests.test_gui_smoke gui.tests.test_config_tab gui.tests.test_results gui.tests.test_chip_grid
+```
+
+The GUI tests run without opening a window. Some tests need real data and
+are skipped otherwise: `FLAKEFORGE_TEST_RUNS` (a folder of earlier pipeline
+outputs) for the contact-placement comparisons, and
+`FLAKEFORGE_GUI_TEST_OUTPUT` / `FLAKEFORGE_GUI_TEST_INPUT` (an output folder,
+or a folder of images) for the GUI runs.
+
 ## Repo layout
 
 ```
 setup.ps1                      creates venv + installs requirements.txt
-all_code.py                    full-pipeline CLI
+all_code.py                    full-pipeline CLI (--gui opens the GUI)
+pipeline_progress.py           progress lines and clean stop, used by the GUI
+config_io.py                   saves edited config values without rewriting the file
 config/pipeline_config.json    paths to each stage's own config + input_folder
 config/<dataset>.json          the same, per dataset (TaS2005, Ta2009, TaS2010, TaS2011, TS34001)
 flake_detection/                image -> candidate-flake scoring
@@ -526,4 +707,9 @@ channels_model/                  color-cluster "which channels are real content"
   train.py  model.py  dataset.py  matlab_clustering.py  export.py  config.py
   outputs/  (gitignored -- download from Drive, see Setup)
   data/     (gitignored -- your own training images/labels + disk cache)
+gui/                             PySide6 desktop GUI (python -m gui)
+  app.py  run_tab.py  config_tab.py  detect_test_tab.py  results_tab.py  history_tab.py  chip_grid_tab.py
+  field_meta.py                  per-field GUI info: unit, limits, choices, basic/advanced
+  services/                      profiles, pre-flight checks, runner, config schema, results, history
+tests/                           tests for config_io and pipeline_progress
 ```

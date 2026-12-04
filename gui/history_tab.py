@@ -43,7 +43,7 @@ class CompareDialog(QDialog):
     def __init__(self, parent, a: dict, b: dict):
         super().__init__(parent)
         self.setWindowTitle('Compare runs')
-        self.resize(1000, 700)
+        self.resize(1000, 760)
         v = QVBoxLayout(self)
         v.addWidget(QLabel(f"<b>A</b> {history.label(a)}<br><b>B</b> {history.label(b)}"))
         split = QSplitter(Qt.Orientation.Vertical)
@@ -59,7 +59,12 @@ class CompareDialog(QDialog):
                 item = QTableWidgetItem(text)
                 if c == 3 and delta and not lbl.endswith('(s)'):
                     item.setForeground(QColor('#2e7d32' if delta > 0 else '#c62828'))
+                if va != vb and not lbl.endswith('(s)'):
+                    f = item.font()
+                    f.setBold(True)   # the counts that changed stand out
+                    item.setFont(f)
                 self.metrics.setItem(r, c, item)
+        self.metrics.verticalHeader().setDefaultSectionSize(22)
         split.addWidget(self.metrics)
 
         diff = history.config_diff(a, b)
@@ -75,6 +80,8 @@ class CompareDialog(QDialog):
                 self.diff.setItem(r, c, QTableWidgetItem(val if isinstance(val, str) else repr(val)))
         bv.addWidget(self.diff)
         split.addWidget(box)
+        split.setStretchFactor(0, 3)   # the metrics need the room; the diff is usually short
+        split.setStretchFactor(1, 1)
         v.addWidget(split, 1)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         bb.rejected.connect(self.reject)
