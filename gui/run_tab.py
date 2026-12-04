@@ -64,6 +64,7 @@ def _folder_row(edit: QLineEdit, on_browse) -> QWidget:
 
 class RunTab(QWidget):
     run_finished = Signal(str)   # output folder of the finished run
+    profile_changed = Signal(object)  # Profile | None
 
     def __init__(self, parent=None, profile: Path | None = None):
         super().__init__(parent)
@@ -250,6 +251,7 @@ class RunTab(QWidget):
         default_out = str(Path(self.input_edit.text()) / 'pipeline_results') if self.input_edit.text() else ''
         self.output_edit.setText(self.settings.value(f'{key}/output', default_out))
         self.settings.setValue('run/profile', str(p.path))
+        self.profile_changed.emit(p)
         self._schedule_preflight()
 
     def select_profile(self, path: Path) -> None:
