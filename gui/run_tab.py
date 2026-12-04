@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
-from .services import preflight
+from .services import history, preflight
 from .services.profiles import Profile, list_profiles, load_profile
 from .services.runner import PipelineRunner, RunRequest
 
@@ -64,6 +64,7 @@ def _folder_row(edit: QLineEdit, on_browse) -> QWidget:
 
 class RunTab(QWidget):
     run_finished = Signal(str)   # output folder of the finished run
+    history_changed = Signal()   # a run record was written (services/history.py)
     profile_changed = Signal(object)  # Profile | None
 
     def __init__(self, parent=None, profile: Path | None = None):
@@ -342,9 +343,28 @@ class RunTab(QWidget):
         self.settings.setValue(f'{key}/output', str(out))
         self._reset_progress(from_stage)
         self._append_log(f'$ {req.command_line()}')
+        try:
+            self._record = history.start_record(self.profile, req)
+        except Exception as e:  # noqa: BLE001 -- history is a convenience, never block a run
+            self._record = None
+            self._append_log(f'(run history not recorded: {e})')
         self.runner.start(req)
         self.status_label.setText(f'Running ({from_stage} onward)…')
         self._update_buttons()
+
+    def rerun_from(self, output: Path, from_stage: str, review_alignment: bool = False,
+                   profile_path: Path | None = None) -> None:
+        """Rerun an existing output folder from a later stage (e.g. from the
+        Results tab), with the profile that produced it when that is known."""
+        if self.is_running():
+            QMessageBox.information(self, 'Busy', 'A run is already in progress.')
+            return
+        if profile_path is not None and Path(profile_path).exists() and (
+                self.profile is None or Path(profile_path).resolve() != self.profile.path.resolve()):
+            self.select_profile(Path(profile_path))
+        self.output_edit.setText(str(output))
+        self.review_align_check.setChecked(review_alignment)
+        self.start(from_stage)
 
     def _reset_progress(self, from_stage: str) -> None:
         self.table.setRowCount(0)
@@ -445,6 +465,13 @@ class RunTab(QWidget):
         prev = self.status_label.text() if state == 'done' and self.status_label.text().startswith('Contacts') else ''
         self.status_label.setText(f"{msg}{'<br>' + prev if prev else ''}")
         self._update_buttons()
+        if getattr(self, '_record', None) is not None:
+            try:
+                history.finish_record(self._record, code, state)
+                self.history_changed.emit()
+            except Exception as e:  # noqa: BLE001
+                self._append_log(f'(run history not recorded: {e})')
+            self._record = None
         if state == 'done' and out is not None:
             self.run_finished.emit(str(out))
         self.run_preflight()

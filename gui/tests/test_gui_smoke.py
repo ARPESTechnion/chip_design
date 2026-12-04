@@ -18,6 +18,9 @@ import unittest
 from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+# runs made by these tests must not land in the user's own run history
+import tempfile  # noqa: E402
+os.environ.setdefault('FLAKEFORGE_GUI_HISTORY', str(Path(tempfile.gettempdir()) / 'flakeforge_test_history.jsonl'))
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 

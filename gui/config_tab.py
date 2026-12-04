@@ -21,7 +21,9 @@ from PySide6.QtWidgets import (
 
 from config_io import merge_save
 
-from .services.config_schema import STAGES, FieldSpec, fields_for, get_value, stage_class, to_json_value
+from .services.config_schema import (
+    STAGES, FieldSpec, fields_for, get_value, set_value, stage_class, to_json_value,
+)
 from .services.profiles import CONFIG_DIR, REPO, Profile, list_profiles, load_profile
 from .widgets import make_editor
 
@@ -57,6 +59,8 @@ class _Row:
 
 class StageForm(QWidget):
     dirty_changed = Signal(bool)
+    edited = Signal()          # any value changed by the user
+    saved = Signal(object)     # path of the file just saved
 
     def __init__(self, stage: str, help_view: QTextBrowser):
         super().__init__()
@@ -162,6 +166,14 @@ class StageForm(QWidget):
     def current(self) -> dict:
         return {k: r.editor.value() for k, r in self.rows.items()}
 
+    def current_config(self):
+        """The loaded config with every on-screen value applied (saved or not)."""
+        cfg = copy.deepcopy(self.loaded)
+        for k, row in self.rows.items():
+            if not row.spec.meta.get('set_by_pipeline'):
+                set_value(cfg, k, copy.deepcopy(row.editor.value()))
+        return cfg
+
     def changes(self) -> dict:
         out = {}
         for k, row in self.rows.items():
@@ -189,6 +201,7 @@ class StageForm(QWidget):
         if dirty != self._dirty:
             self._dirty = dirty
             self.dirty_changed.emit(dirty)
+        self.edited.emit()
 
     def _refresh(self, key: str) -> None:
         row = self.rows[key]
@@ -242,6 +255,7 @@ class StageForm(QWidget):
             raise ValueError('; '.join(problems))
         merge_save(self.path, changes, validate=self.cls.load)
         self.load(self.path)
+        self.saved.emit(self.path)
         return len(changes)
 
     def revert(self) -> None:
