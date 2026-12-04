@@ -21,6 +21,7 @@ if str(REPO) not in sys.path:
 
 from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QTabWidget  # noqa: E402
 
+from .chip_grid_tab import ChipGridTab  # noqa: E402
 from .config_tab import ConfigTab  # noqa: E402
 from .detect_test_tab import DetectTestTab  # noqa: E402
 from .history_tab import HistoryTab  # noqa: E402
@@ -44,6 +45,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.results_tab, 'Results')
         self.history_tab = HistoryTab(self)
         self.tabs.addTab(self.history_tab, 'History')
+        self.chip_tab = ChipGridTab(self)
+        self.tabs.addTab(self.chip_tab, 'Chip && Grid')
         self.setCentralWidget(self.tabs)
 
         # The Configuration and Detection-test tabs edit the profile chosen in the Run tab.
@@ -59,7 +62,19 @@ class MainWindow(QMainWindow):
         self.run_tab.history_changed.connect(self.history_tab.refresh)
         self.results_tab.rerun_requested.connect(self._rerun)
         self.history_tab.open_requested.connect(self._open_results)
+        # the chip view follows the grid-prep / contacts forms live (unsaved edits included)
+        for stage in ('grid', 'contacts'):
+            form = self.config_tab.forms[stage]
+            form.edited.connect(self._refresh_chip)
+            form.dirty_changed.connect(self._refresh_chip)
         self._on_profile_changed(self.run_tab.profile)
+
+    def _refresh_chip(self, *_):
+        grid, contacts = self.config_tab.forms['grid'], self.config_tab.forms['contacts']
+        if grid.loaded is None or contacts.loaded is None:
+            return
+        self.chip_tab.update_config(grid.current_config(),
+                                    contacts.rows['chip_border_margin_um'].editor.value())
 
     def _unsaved(self) -> list[str]:
         out = []
@@ -88,6 +103,7 @@ class MainWindow(QMainWindow):
                 self._save_all()
         self.config_tab.set_profile(profile)
         self.detect_tab.set_profile(profile, self.run_tab._paths()[0])
+        self.chip_tab.set_profile(profile)
 
     def _reload_config_form(self, path) -> None:
         form = self.config_tab.forms['detection']

@@ -1,0 +1,354 @@
+"""
+Chip & Grid tab: the marker grid that calibration and placement assume,
+drawn straight from the profile's configs (no image overlay; that is CleWin's
+job).
+
+- 25 x 25 grid (letters A..Y) at grid_pitch_um, with two-letter grid IDs:
+  X_um = placement_x_offset_um + col * pitch, Y_um = placement_y_offset_um - row * pitch
+  (grid_preperation.calibration._placement_um);
+- chip bounds from the template CIF (contact_placement.cif_export.chip_bounds_from_cif)
+  and the contact keep-out margin (chip_border_margin_um);
+- the crosshair template with its measured core offset (markers._template_core_offset);
+- hover = grid ID + absolute coordinate; the rightmost column is flagged,
+  since an image named there has no right-hand marker (default pair
+  direction col+1) and fails calibration.
+
+The view follows the Configuration tab live (unsaved edits included).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget,
+)
+
+from .services.profiles import Profile, resolve
+
+N = 25  # grid letters A..Y (calibration._ALPHABET_SIZE)
+LETTERS = [chr(ord('A') + i) for i in range(N)]
+DOT_UM = 20.0
+
+
+def grid_id(row: int, col: int) -> str:
+    return LETTERS[row] + LETTERS[col]
+
+
+def placement_um(row: int, col: int, cfg) -> tuple[float, float]:
+    """Same formula as grid_preperation.calibration._placement_um."""
+    return (cfg.placement_x_offset_um + col * cfg.grid_pitch_um,
+            cfg.placement_y_offset_um - row * cfg.grid_pitch_um)
+
+
+def grid_extent(cfg) -> tuple[float, float, float, float]:
+    xs = [placement_um(0, c, cfg)[0] for c in (0, N - 1)]
+    ys = [placement_um(r, 0, cfg)[1] for r in (0, N - 1)]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def chip_bounds(grid_cfg) -> tuple[tuple | None, str]:
+    """(bounds or None, where they came from)."""
+    tpl = resolve(getattr(grid_cfg, 'template_cif_path', None))
+    if tpl is None or not tpl.exists():
+        return None, f'template CIF not found: {tpl}'
+    try:
+        from contact_placement.cif_export import chip_bounds_from_cif
+        b = chip_bounds_from_cif(tpl)
+    except Exception as e:  # noqa: BLE001
+        return None, f'{tpl.name}: {e}'
+    return b, tpl.name
+
+
+def template_info(grid_cfg) -> tuple[Path | None, tuple[float, float] | None, str]:
+    try:
+        from grid_preperation.markers import _resolve_template_path, _template_core_offset
+        path = _resolve_template_path(grid_cfg)
+        return path, _template_core_offset(grid_cfg), ''
+    except Exception as e:  # noqa: BLE001
+        return None, None, str(e)
+
+
+def warnings_for(grid_cfg, bounds, margin_um: float | None) -> list[str]:
+    out = [f"Column {LETTERS[-1]} (A{LETTERS[-1]} … {LETTERS[-1]}{LETTERS[-1]}) is the rightmost column: an image "
+           f"named there has no right-hand marker, so it fails calibration (pair direction col+1)."]
+    if grid_cfg.grid_pitch_um <= 0:
+        out.append('grid_pitch_um must be positive.')
+    if bounds is not None:
+        gx0, gy0, gx1, gy1 = grid_extent(grid_cfg)
+        bx0, by0, bx1, by1 = bounds
+        if gx0 < bx0 or gy0 < by0 or gx1 > bx1 or gy1 > by1:
+            out.append(f"The grid ({gx0:.0f}…{gx1:.0f}, {gy0:.0f}…{gy1:.0f} µm) extends past the chip bounds "
+                       f"({bx0:.0f}…{bx1:.0f}, {by0:.0f}…{by1:.0f} µm): check the offsets and pitch.")
+        if margin_um and (bx1 - bx0 <= 2 * margin_um or by1 - by0 <= 2 * margin_um):
+            out.append('chip_border_margin_um leaves no usable area on the chip.')
+    return out
+
+
+class _View(QGraphicsView):
+    def __init__(self, tab: 'ChipGridTab'):
+        super().__init__()
+        self.tab = tab
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setMouseTracking(True)
+        self.setBackgroundBrush(QColor('#fafafa'))
+
+    def wheelEvent(self, e) -> None:
+        f = 1.25 if e.angleDelta().y() > 0 else 0.8
+        self.scale(f, f)
+
+    def mouseMoveEvent(self, e) -> None:
+        super().mouseMoveEvent(e)
+        p = self.mapToScene(e.position().toPoint())
+        self.tab.hover(p.x(), -p.y())
+
+    def mouseDoubleClickEvent(self, e) -> None:
+        self.tab.fit()
+
+
+class ChipGridTab(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.profile: Profile | None = None
+        self.grid_cfg = None
+        self.margin_um: float | None = None
+        self.bounds = None
+        self._hover_text = ''
+        self._drawn_key = None
+
+        v = QVBoxLayout(self)
+        top = QHBoxLayout()
+        self.title = QLabel('No profile')
+        self.title.setStyleSheet('font-weight: bold')
+        top.addWidget(self.title, 1)
+        fit = QPushButton('Fit')
+        fit.clicked.connect(self.fit)
+        top.addWidget(fit)
+        v.addLayout(top)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        self.scene = QGraphicsScene(self)
+        self.view = _View(self)
+        self.view.setScene(self.scene)
+        split.addWidget(self.view)
+
+        side = QWidget()
+        sv = QVBoxLayout(side)
+        sv.setContentsMargins(6, 0, 0, 0)
+        self.hover_label = QLabel('Hover over the grid to see a grid ID and its absolute coordinate.')
+        self.hover_label.setWordWrap(True)
+        self.hover_label.setMinimumHeight(80)
+        self.hover_label.setStyleSheet('background: #eef3fb; padding: 6px; border-radius: 3px')
+        sv.addWidget(self.hover_label)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        sv.addWidget(self.info)
+        sv.addWidget(QLabel('<b>Crosshair template</b> (red + = measured core, grey + = image centre)'))
+        self.template_view = QLabel()
+        self.template_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.template_view.setMinimumHeight(200)
+        sv.addWidget(self.template_view)
+        self.template_info = QLabel()
+        self.template_info.setWordWrap(True)
+        sv.addWidget(self.template_info)
+        self.warnings = QLabel()
+        self.warnings.setWordWrap(True)
+        sv.addWidget(self.warnings)
+        sv.addStretch(1)
+        split.addWidget(side)
+        split.setSizes([950, 420])
+        v.addWidget(split, 1)
+
+    # ----------------------------------------------------------------- input --
+
+    def set_profile(self, profile: Profile | None) -> None:
+        self.profile = profile
+        if profile is None:
+            self.title.setText('No profile')
+            return
+        self.title.setText(f'Chip & grid of {profile.name}')
+        self._drawn_key = None
+        try:
+            from contact_placement.config import ContactPlacementConfig
+            from grid_preperation.config import CifExportConfig
+            grid = CifExportConfig.load(profile.stage_configs['grid'])
+            margin = ContactPlacementConfig.load(profile.stage_configs['contacts']).chip_border_margin_um
+        except Exception as e:  # noqa: BLE001
+            self.scene.clear()
+            self.info.setText(f"<span style='color:#c62828'>Cannot load the profile's configs: {e}</span>")
+            return
+        self.update_config(grid, margin)
+
+    def update_config(self, grid_cfg=None, margin_um: float | None = None) -> None:
+        """Redraw for these values (None keeps the current one) -- the
+        Configuration tab calls this on every edit."""
+        if grid_cfg is not None:
+            self.grid_cfg = grid_cfg
+        if margin_um is not None:
+            self.margin_um = margin_um
+        if self.grid_cfg is None:
+            return
+        c = self.grid_cfg
+        key = (c.grid_pitch_um, c.placement_x_offset_um, c.placement_y_offset_um,
+               getattr(c, 'template_cif_path', None), getattr(c, 'marker_template_path', None), self.margin_um)
+        if key == self._drawn_key:
+            return   # an edit to some other field: nothing to redraw
+        self._drawn_key = key
+        self.bounds, self.bounds_source = chip_bounds(c)
+        self._draw()
+        self._fill_side()
+
+    # ------------------------------------------------------------------ draw --
+
+    def _draw(self) -> None:
+        cfg = self.grid_cfg
+        s = self.scene
+        s.clear()
+        pitch = cfg.grid_pitch_um
+        # scene coordinates: x = X_um, y = -Y_um (Qt's y axis points down)
+        if self.bounds is not None:
+            x0, y0, x1, y1 = self.bounds
+            s.addRect(QRectF(x0, -y1, x1 - x0, y1 - y0), QPen(QColor('#333'), 0), QBrush(QColor('#ffffff')))
+            m = self.margin_um or 0
+            if m and x1 - x0 > 2 * m and y1 - y0 > 2 * m:
+                pen = QPen(QColor('#c62828'), 0, Qt.PenStyle.DashLine)
+                s.addRect(QRectF(x0 + m, -(y1 - m), x1 - x0 - 2 * m, y1 - y0 - 2 * m), pen)
+                t = s.addText(f'contact keep-out {m:g} µm', QFont('Segoe UI', 1))
+                self._place_text(t, x0 + m, y1 - m, 0.22 * pitch, QColor('#c62828'))
+        # edge column
+        ex, _ = placement_um(0, N - 1, cfg)
+        _, ey0 = placement_um(N - 1, 0, cfg)
+        _, ey1 = placement_um(0, 0, cfg)
+        s.addRect(QRectF(ex - pitch / 2, -(ey1 + pitch / 2), pitch, ey1 - ey0 + pitch),
+                  QPen(Qt.PenStyle.NoPen), QBrush(QColor(255, 152, 0, 60)))
+        # grid lines through the markers
+        line = QPen(QColor('#d0d7e2'), 0)
+        for i in range(N):
+            xa, ya = placement_um(0, i, cfg)
+            xb, yb = placement_um(N - 1, i, cfg)
+            s.addLine(xa, -ya, xb, -yb, line)
+            xa, ya = placement_um(i, 0, cfg)
+            xb, yb = placement_um(i, N - 1, cfg)
+            s.addLine(xa, -ya, xb, -yb, line)
+        # markers + IDs
+        dot = DOT_UM * pitch / 200.0
+        brush = QBrush(QColor('#e91e63'))
+        for r in range(N):
+            for c in range(N):
+                x, y = placement_um(r, c, cfg)
+                item = s.addRect(QRectF(x - dot / 2, -y - dot / 2, dot, dot), QPen(Qt.PenStyle.NoPen), brush)
+                item.setToolTip(f'{grid_id(r, c)}: X = {x:g} µm, Y = {y:g} µm')
+                t = s.addText(grid_id(r, c))
+                self._place_text(t, x + dot * 0.7, y - dot * 0.2, 0.2 * pitch, QColor('#455a64'))
+        # row / column letters outside the grid
+        for i, L in enumerate(LETTERS):
+            x, y = placement_um(0, i, cfg)
+            self._place_text(s.addText(L), x - 0.12 * pitch, y + 0.75 * pitch, 0.3 * pitch, QColor('#1a237e'))
+            x, y = placement_um(i, 0, cfg)
+            self._place_text(s.addText(L), x - 0.8 * pitch, y + 0.18 * pitch, 0.3 * pitch, QColor('#1a237e'))
+        # origin (0, 0) and the offsets
+        axis = QPen(QColor('#1565c0'), 0)
+        s.addLine(-pitch, 0, pitch, 0, axis)
+        s.addLine(0, -pitch, 0, pitch, axis)
+        self._place_text(s.addText('(0, 0)'), 0.1 * pitch, 0.1 * pitch, 0.22 * pitch, QColor('#1565c0'))
+        ax, ay = placement_um(0, 0, cfg)
+        ring = QPen(QColor('#1565c0'), 0)
+        s.addEllipse(QRectF(ax - dot * 1.4, -ay - dot * 1.4, dot * 2.8, dot * 2.8), ring)
+        self._place_text(s.addText(f'AA = ({cfg.placement_x_offset_um:g}, {cfg.placement_y_offset_um:g}) µm\n'
+                                   f'= (placement_x_offset_um, placement_y_offset_um)'),
+                         ax - 0.8 * pitch, ay + 2.9 * pitch, 0.3 * pitch, QColor('#1565c0'))
+        # pitch dimension between AA and AB
+        bx, by = placement_um(0, 1, cfg)
+        dim = QPen(QColor('#1565c0'), 0)
+        s.addLine(ax, -(ay + 1.25 * pitch), bx, -(by + 1.25 * pitch), dim)
+        for xx in (ax, bx):
+            s.addLine(xx, -(ay + 1.1 * pitch), xx, -(ay + 1.4 * pitch), dim)
+        self._place_text(s.addText(f'pitch {pitch:g} µm'), ax, ay + 1.75 * pitch,
+                         0.25 * pitch, QColor('#1565c0'))
+        rect = s.itemsBoundingRect()
+        s.setSceneRect(rect.adjusted(-pitch, -pitch, pitch, pitch))
+        self.fit()
+
+    @staticmethod
+    def _place_text(item, x_um: float, y_um: float, height_um: float, color: QColor) -> None:
+        """Text sized in µm, top-left at (x_um, y_um) in chip coordinates."""
+        item.setDefaultTextColor(color)
+        f = item.font()
+        f.setPointSizeF(12)
+        item.setFont(f)
+        h = item.boundingRect().height() or 1
+        item.setScale(height_um / h * 1.6)
+        item.setPos(QPointF(x_um, -y_um))
+
+    def fit(self) -> None:
+        r = self.scene.sceneRect()
+        if not r.isEmpty():
+            self.view.fitInView(r, Qt.AspectRatioMode.KeepAspectRatio)
+
+    # ----------------------------------------------------------------- panel --
+
+    def _fill_side(self) -> None:
+        cfg = self.grid_cfg
+        gx0, gy0, gx1, gy1 = grid_extent(cfg)
+        rows = [
+            ('Grid pitch', f'{cfg.grid_pitch_um:g} µm'),
+            ('Column A at X', f'{cfg.placement_x_offset_um:g} µm'),
+            ('Row A at Y', f'{cfg.placement_y_offset_um:g} µm'),
+            ('Grid extent', f'X {gx0:g} … {gx1:g}, Y {gy0:g} … {gy1:g} µm'),
+        ]
+        if self.bounds is not None:
+            x0, y0, x1, y1 = self.bounds
+            rows.append(('Chip bounds', f'X {x0:g} … {x1:g}, Y {y0:g} … {y1:g} µm ({self.bounds_source})'))
+        else:
+            rows.append(('Chip bounds', f"<span style='color:#c62828'>unknown — {self.bounds_source}</span>"))
+        if self.margin_um is not None:
+            rows.append(('Contact keep-out', f'{self.margin_um:g} µm from the chip edge'))
+        self.info.setText('<table>' + ''.join(f"<tr><td style='padding-right:10px'><b>{a}</b></td><td>{b}</td></tr>"
+                                              for a, b in rows) + '</table>')
+
+        path, offset, err = template_info(cfg)
+        if path is None or not path.exists():
+            self.template_view.clear()
+            self.template_info.setText(f"<span style='color:#c62828'>Template: {err or path}</span>")
+        else:
+            pm = QPixmap(str(path))
+            w, h = pm.width(), pm.height()
+            scale = min(380 / max(1, w), 260 / max(1, h), 3.0)
+            shown = pm.scaled(int(w * scale), int(h * scale), Qt.AspectRatioMode.KeepAspectRatio,
+                              Qt.TransformationMode.SmoothTransformation)
+            p = QPainter(shown)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            for (cx, cy), col in (((w / 2, h / 2), QColor('#9e9e9e')), (offset, QColor('#e53935'))):
+                p.setPen(QPen(col, 2))
+                x, y, a = cx * scale, cy * scale, 10
+                p.drawLine(QPointF(x - a, y), QPointF(x + a, y))
+                p.drawLine(QPointF(x, y - a), QPointF(x, y + a))
+            p.end()
+            self.template_view.setPixmap(shown)
+            self.template_info.setText(
+                f'<code>{path.name}</code>, {w} × {h} px. Core at ({offset[0]:.1f}, {offset[1]:.1f}) px, '
+                f'({offset[0] - w / 2:+.1f}, {offset[1] - h / 2:+.1f}) px from the image centre.')
+        warns = warnings_for(cfg, self.bounds, self.margin_um)
+        self.warnings.setText(''.join(f"<p style='color:#b26a00'>⚠ {w}</p>" for w in warns))
+
+    def hover(self, x_um: float, y_um: float) -> None:
+        cfg = self.grid_cfg
+        if cfg is None or cfg.grid_pitch_um <= 0:
+            return
+        col = round((x_um - cfg.placement_x_offset_um) / cfg.grid_pitch_um)
+        row = round((cfg.placement_y_offset_um - y_um) / cfg.grid_pitch_um)
+        text = f'Cursor: X = {x_um:.0f} µm, Y = {y_um:.0f} µm'
+        if 0 <= row < N and 0 <= col < N:
+            gx, gy = placement_um(row, col, cfg)
+            gid = grid_id(row, col)
+            text = (f"<b>{gid}</b>: X = {gx:g} µm, Y = {gy:g} µm — where an image named <code>{gid}.png</code> "
+                    f"is placed (its left marker)<br>{text}")
+            if col == N - 1:
+                text += "<br><span style='color:#b26a00'>⚠ rightmost column: no right-hand marker</span>"
+        self._hover_text = text
+        self.hover_label.setText(text)
