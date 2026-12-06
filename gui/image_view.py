@@ -20,6 +20,24 @@ def bgr_to_qimage(arr: np.ndarray) -> QImage:
     return QImage(arr.data, w, h, arr.strides[0], QImage.Format.Format_BGR888).copy()
 
 
+
+def zoom_at(view: QGraphicsView, factor: float, pos) -> None:
+    """Scale a view by `factor`, keeping the scene point under the viewport
+    position `pos` (the mouse) where it is."""
+    pos = pos.toPoint() if hasattr(pos, 'toPoint') else pos
+    before = view.mapToScene(pos)
+    anchor = view.transformationAnchor()
+    view.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+    view.scale(factor, factor)
+    view.setTransformationAnchor(anchor)
+    d = view.mapFromScene(before) - pos
+    view.horizontalScrollBar().setValue(view.horizontalScrollBar().value() + d.x())
+    view.verticalScrollBar().setValue(view.verticalScrollBar().value() + d.y())
+
+
+def wheel_factor(e) -> float:
+    return 1.25 if e.angleDelta().y() > 0 else 0.8
+
 class ZoomView(QGraphicsView):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -72,8 +90,7 @@ class ZoomView(QGraphicsView):
         if not self.has_image():
             return
         self._fit = False
-        factor = 1.25 if e.angleDelta().y() > 0 else 0.8
-        self.scale(factor, factor)
+        zoom_at(self, wheel_factor(e), e.position())
 
     def mouseDoubleClickEvent(self, e) -> None:
         self.fit()

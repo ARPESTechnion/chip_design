@@ -15,7 +15,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox,
+    QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox,
     QPushButton, QScrollArea, QSplitter, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -285,6 +285,25 @@ class StageForm(QWidget):
         if self.path is not None:
             self.load(self.path)
 
+    def import_file(self, path: Path) -> int:
+        """Put the values of another config file of this stage into the form,
+        as unsaved edits (Save writes them into the profile's own file, which
+        keeps its comments). Returns how many values differ from the saved file."""
+        other = self.cls.load(path)
+        for key, row in self.rows.items():
+            if row.spec.meta.get('set_by_pipeline'):
+                continue
+            row.editor.blockSignals(True)
+            row.editor.set_value(copy.deepcopy(get_value(other, key)))
+            row.editor.blockSignals(False)
+        self._refresh_all()
+        self.edited.emit()
+        return len(self.changes())
+
+    def export_file(self, path: Path) -> None:
+        """Write every value on screen (saved or not) to a new JSON file."""
+        self.current_config().save(path)
+
 
 class ConfigTab(QWidget):
     profiles_changed = Signal(object)   # path of a newly created profile
@@ -341,6 +360,21 @@ class ConfigTab(QWidget):
         self.save_btn.clicked.connect(self.save)
         self.save_as_btn = QPushButton('Save as new profile…')
         self.save_as_btn.clicked.connect(self.save_as_new_profile)
+        self.import_btn = QPushButton('Import stage config…')
+        self.import_btn.setToolTip("Load another config file of the stage shown into this form, as unsaved "
+                                   "edits; Save changes then writes them into the profile's file.")
+        self.import_btn.clicked.connect(self._import_dialog)
+        self.export_btn = QPushButton('Export stage config…')
+        self.export_btn.setToolTip('Write the stage shown, with every value on screen (saved or not), '
+                                   'to a new JSON file.')
+        self.export_btn.clicked.connect(self._export_dialog)
+        self.export_profile_btn = QPushButton('Export profile…')
+        self.export_profile_btn.setToolTip('Write the top-level profile and its three stage configs '
+                                           '(values on screen) into a folder.')
+        self.export_profile_btn.clicked.connect(self._export_profile_dialog)
+        for b in (self.import_btn, self.export_btn, self.export_profile_btn):
+            buttons.addWidget(b)
+        buttons.addSpacing(16)
         for b in (self.revert_btn, self.save_btn, self.save_as_btn):
             buttons.addWidget(b)
         v.addLayout(buttons)
@@ -400,6 +434,73 @@ class ConfigTab(QWidget):
     def revert(self) -> None:
         for f in self.forms.values():
             f.revert()
+
+    def current_stage(self) -> str:
+        return list(self.forms)[self.stage_tabs.currentIndex()]
+
+    def _import_dialog(self) -> None:
+        stage = self.current_stage()
+        form = self.forms[stage]
+        if form.loaded is None:
+            return
+        start = str(form.path.parent if form.path else REPO)
+        p, _ = QFileDialog.getOpenFileName(self, f'Import {STAGES[stage][2]} config', start, 'JSON (*.json)')
+        if not p:
+            return
+        try:
+            n = form.import_file(Path(p))
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, 'Not imported', f'{Path(p).name} is not a valid {STAGES[stage][2]} '
+                                f'config:\n{e}')
+            return
+        self.status.setText(f'Imported {Path(p).name} into {STAGES[stage][2]}: {n} value(s) differ from '
+                            f'{form.path.name} (unsaved; Save changes to keep them)')
+
+    def _export_dialog(self) -> None:
+        stage = self.current_stage()
+        form = self.forms[stage]
+        if form.loaded is None:
+            return
+        start = str((form.path.parent if form.path else REPO) / f'{form.path.stem}_export.json')
+        p, _ = QFileDialog.getSaveFileName(self, f'Export {STAGES[stage][2]} config', start, 'JSON (*.json)')
+        if not p:
+            return
+        if form.path is not None and Path(p).resolve() == form.path.resolve():
+            QMessageBox.warning(self, 'Not exported', "That is the profile's own file: use Save changes, "
+                                "which keeps its comments.")
+            return
+        form.export_file(Path(p))
+        self.status.setText(f'Exported {STAGES[stage][2]} to {p}')
+
+    def export_profile(self, folder: Path, name: str) -> Path:
+        """Write <name>.json (top level) + <name>_<stage>.json into folder,
+        with the values on screen; the top level points at the stage files
+        by absolute path, so it runs from anywhere."""
+        folder.mkdir(parents=True, exist_ok=True)
+        top = json.loads(Path(self.profile.path).read_text(encoding='utf-8'))
+        keys = {'detection': 'flake_detection_config_path', 'grid': 'grid_preperation_config_path',
+                'contacts': 'contact_placement_config_path'}
+        for stage, form in self.forms.items():
+            out = folder / f'{name}_{stage}.json'
+            form.export_file(out)
+            top[keys[stage]] = str(out.resolve())
+        if top.get('input_folder') and not Path(top['input_folder']).is_absolute():
+            top['input_folder'] = str((REPO / top['input_folder']).resolve())
+        path = folder / f'{name}.json'
+        path.write_text(json.dumps(top, indent=2) + '\n', encoding='utf-8')
+        return path
+
+    def _export_profile_dialog(self) -> None:
+        if self.profile is None:
+            return
+        d = QFileDialog.getExistingDirectory(self, 'Export profile into folder', str(REPO))
+        if not d:
+            return
+        name, ok = QInputDialog.getText(self, 'Export profile', 'File name prefix:', text=self.profile.name)
+        if not ok or not name.strip():
+            return
+        path = self.export_profile(Path(d), name.strip())
+        self.status.setText(f'Exported profile to {path} (open it in the Run tab with Open…)')
 
     def save_as_new_profile(self) -> None:
         if self.profile is None:

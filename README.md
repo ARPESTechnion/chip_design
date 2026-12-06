@@ -191,6 +191,7 @@ the range is the 2nd–98th percentile of all selected pixels, so a few stray
 pixels don't stretch it. The wheel zooms and right-drag pans. Big swatches
 show the range's min, max and the selection's mean colour, and **Show
 matching pixels** highlights everything the range catches in the image.
+**Use this range** (or Enter) puts the range into the field.
 
 ![Colour picker: two regions of substrate selected, matching pixels shown in cyan](docs/images/gui_color_picker.png)
 
@@ -198,6 +199,19 @@ matching pixels** highlights everything the range catches in the image.
 file, keeping its `_comment` keys, order and layout. **Save as new profile…**
 copies the profile's four config files under a new name. If a stage config is
 shared by several profiles, the form says so.
+
+Config files elsewhere:
+
+- **Import stage config…** loads another JSON file of the stage shown (e.g. a
+  colleague's detection config) into the form as unsaved edits; **Save
+  changes** then writes them into the profile's own file.
+- **Export stage config…** writes the stage shown, with every value on screen
+  (saved or not), to a new JSON file.
+- **Export profile…** writes the whole profile (`<name>.json` plus
+  `<name>_detection.json`, `<name>_grid.json`, `<name>_contacts.json`) into a
+  folder. The top-level file points at the stage files by absolute path.
+- **Open…** next to *Profile* in the Run tab uses a profile file from
+  anywhere, such as an exported one.
 
 ### Device preview
 

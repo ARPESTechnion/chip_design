@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSplitter, QVBoxLayout, QWidget,
 )
 
+from .image_view import wheel_factor, zoom_at
 from .services.cif_view import CifDrawing, read_cif
 from .services.profiles import REPO, Profile, resolve
 
@@ -103,8 +104,7 @@ class _View(QGraphicsView):
         self.setBackgroundBrush(QColor('#fafafa'))
 
     def wheelEvent(self, e) -> None:
-        f = 1.25 if e.angleDelta().y() > 0 else 0.8
-        self.scale(f, f)
+        zoom_at(self, wheel_factor(e), e.position())
 
     def mouseMoveEvent(self, e) -> None:
         super().mouseMoveEvent(e)

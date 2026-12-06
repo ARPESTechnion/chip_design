@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
+from .image_view import wheel_factor, zoom_at
 from .services.config_schema import FieldSpec
 from .services.profiles import REPO
 
@@ -266,7 +267,7 @@ class _PickView(QGraphicsView):
         self.scale(f, f)
 
     def wheelEvent(self, e) -> None:
-        self.zoom(1.25 if e.angleDelta().y() > 0 else 0.8)
+        zoom_at(self, wheel_factor(e), e.position())
 
     def mousePressEvent(self, e) -> None:
         if e.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
@@ -345,6 +346,7 @@ class PickFromImageDialog(QDialog):
                          ('Fit', self.view.fit), ('1:1', self.view.resetTransform),
                          ('Clear selection', self._clear), ('Other image…', self._other_image)):
             b = QPushButton(text)
+            b.setAutoDefault(False)   # Enter must not press Zoom + (it accepts the range)
             b.clicked.connect(fn)
             bar.addWidget(b)
         self.show_mask = QCheckBox('Show matching pixels')
@@ -371,15 +373,29 @@ class PickFromImageDialog(QDialog):
         gbox.addWidget(self.grad)
         gbox.addWidget(QLabel('min → max'), 0, Qt.AlignmentFlag.AlignHCenter)
         sw.addLayout(gbox, 1)
+        self.use_btn = QPushButton('✔  Use this range')
+        self.use_btn.setMinimumHeight(56)
+        self.use_btn.setStyleSheet('QPushButton { font-weight: bold; padding: 0 18px; background: #2e7d32; '
+                                   'color: white; border-radius: 4px } '
+                                   'QPushButton:disabled { background: #9e9e9e }')
+        self.use_btn.setToolTip('Put this range into the field and close (Enter)')
+        self.use_btn.setDefault(True)
+        self.use_btn.clicked.connect(self.accept)
+        sw.addWidget(self.use_btn)
         v.addLayout(sw)
         self.info = QLabel()
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(self.info)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Use this range')
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setAutoDefault(False)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         v.addWidget(self.buttons)
-        self.resize(1250, 950)
+        # fit the screen, so the buttons are never off its bottom edge
+        scr = self.screen().availableGeometry() if self.screen() else None
+        w, h = (min(1250, int(scr.width() * 0.9)), min(950, int(scr.height() * 0.88))) if scr else (1250, 950)
+        self.resize(w, h)
         self._load(image_path)
 
     def _load(self, image_path: Path) -> None:
@@ -413,6 +429,7 @@ class PickFromImageDialog(QDialog):
             s.setStyleSheet('background: #444; border: 1px solid #888')
         self.grad.setStyleSheet('border: 1px solid #888')
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        self.use_btn.setEnabled(False)
         self._update_overlay()
 
     def select(self, r: QRectF, add: bool = False) -> None:
@@ -441,6 +458,7 @@ class PickFromImageDialog(QDialog):
             f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {lo.name()}, stop:1 {hi.name()});"
             "border: 1px solid #888")
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(True)
+        self.use_btn.setEnabled(True)
         self._update_overlay()
 
     def _update_overlay(self) -> None:

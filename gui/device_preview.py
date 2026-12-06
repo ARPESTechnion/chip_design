@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout, QWidget,
 )
 
+from .image_view import wheel_factor, zoom_at
 from .services.device_preview import LAYERS, Preview, RunFlake, flakes_from_file, preview, rectangle_flake
 
 DEBOUNCE_MS = 250
@@ -86,8 +87,7 @@ class _View(QGraphicsView):
         self.setBackgroundBrush(QColor('#ffffff'))
 
     def wheelEvent(self, e) -> None:
-        f = 1.25 if e.angleDelta().y() > 0 else 0.8
-        self.scale(f, f)
+        zoom_at(self, wheel_factor(e), e.position())
 
     def mouseMoveEvent(self, e) -> None:
         super().mouseMoveEvent(e)

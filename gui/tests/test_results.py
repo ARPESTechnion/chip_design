@@ -200,6 +200,9 @@ class TestDetectionTest(unittest.TestCase):
         for name in ('AB.png', 'AC.png'):
             shutil.copyfile(self.image, folder / name)
         tab = DetectTestTab()
+        old_last = tab.settings.value('detect_test/last_image')
+        self.addCleanup(lambda: tab.settings.setValue('detect_test/last_image', old_last)
+                        if old_last is not None else tab.settings.remove('detect_test/last_image'))
         tab.settings.remove('detect_test/last_image')
         tab.form.load(cfg_copy)
         # filling the list always loads the selected image (it used to stay blank)
@@ -224,7 +227,9 @@ class TestDetectionTest(unittest.TestCase):
         from flake_detection.config import HSVRange
         from gui.widgets import PickFromImageDialog
         d = PickFromImageDialog(None, 'HSVRange', self.image, HSVRange)
+        self.assertFalse(d.use_btn.isEnabled())         # nothing selected yet
         d.select(QRectF(10, 10, 20, 20))
+        self.assertTrue(d.use_btn.isEnabled())
         one = dict(d.result_range)
         d.select(QRectF(200, 200, 20, 20), add=True)   # Shift+drag: two regions together
         self.assertEqual(len(d.pixels), 2)
@@ -233,7 +238,9 @@ class TestDetectionTest(unittest.TestCase):
         self.assertEqual(d.result_range, one)
         d.show_mask.setChecked(True)
         self.assertFalse(d.view.overlay.pixmap().isNull())
-        d.close()
+        d.use_btn.click()                               # the approve button accepts the dialog
+        self.assertEqual(d.result(), d.DialogCode.Accepted)
+        self.assertEqual(d.result_range, one)
 
 
 def tearDownModule():

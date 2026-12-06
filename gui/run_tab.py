@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from .services import history, preflight
-from .services.profiles import Profile, list_profiles, load_profile
+from .services.profiles import REPO, Profile, list_profiles, load_profile
 from .services.runner import PipelineRunner, RunRequest
 
 LEVEL_COLOR = {'ok': '#2e7d32', 'warn': '#b26a00', 'fail': '#c62828'}
@@ -103,7 +103,13 @@ class RunTab(QWidget):
         form = QFormLayout(setup)
         self.profile_combo = QComboBox()
         self.profile_combo.currentIndexChanged.connect(self._on_profile_changed)
-        form.addRow('Profile', self.profile_combo)
+        prow = QHBoxLayout()
+        prow.addWidget(self.profile_combo, 1)
+        open_btn = QPushButton('Open…')
+        open_btn.setToolTip('Use a profile file from anywhere (e.g. one made with Export profile…)')
+        open_btn.clicked.connect(self._open_profile)
+        prow.addWidget(open_btn)
+        form.addRow('Profile', prow)
         self.stage_label = QLabel()
         self.stage_label.setWordWrap(True)
         self.stage_label.setStyleSheet('color: #555')
@@ -225,8 +231,13 @@ class RunTab(QWidget):
         self.profile_combo.clear()
         for p in list_profiles():
             self.profile_combo.addItem(p.stem, str(p))
-        self.profile_combo.blockSignals(False)
         wanted = str(preselect.resolve()) if preselect else self.settings.value('run/profile', '')
+        # a profile outside config/ (opened, or exported elsewhere): list it too, never fall back silently
+        if wanted and Path(wanted).is_file() and not any(
+                Path(self.profile_combo.itemData(i)).resolve() == Path(wanted).resolve()
+                for i in range(self.profile_combo.count())):
+            self.profile_combo.addItem(f'{Path(wanted).stem}  ({Path(wanted).parent})', str(Path(wanted)))
+        self.profile_combo.blockSignals(False)
         idx = next((i for i in range(self.profile_combo.count())
                     if Path(self.profile_combo.itemData(i)).resolve() == Path(wanted).resolve()), 0) \
             if wanted else 0
@@ -257,6 +268,11 @@ class RunTab(QWidget):
 
     def select_profile(self, path: Path) -> None:
         self._load_profiles(path)
+
+    def _open_profile(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(self, 'Open profile', str(REPO / 'config'), 'JSON (*.json)')
+        if p:
+            self.select_profile(Path(p))
 
     def _browse_input(self) -> None:
         d = QFileDialog.getExistingDirectory(self, 'Input images', self.input_edit.text())

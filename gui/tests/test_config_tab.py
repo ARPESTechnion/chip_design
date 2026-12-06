@@ -97,5 +97,66 @@ class TestStageForms(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+class TestImportExport(unittest.TestCase):
+    """Import / export of stage configs and whole profiles; files only in a temp dir."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_import_is_unsaved_edits_and_export_round_trips(self):
+        import json
+        from flake_detection.config import DetectionConfig
+        mine = self.tmp / 'mine.json'
+        shutil.copyfile(REPO / 'flake_detection' / 'config' / 'TS34001.json', mine)
+        before = mine.read_bytes()
+        other = self.tmp / 'other.json'
+        cfg = DetectionConfig.load(mine)
+        cfg.min_flake_area, cfg.color_mode = 4321, 'hsv'
+        cfg.save(other)
+        form = StageForm('detection', QTextBrowser())
+        form.load(mine)
+        n = form.import_file(other)
+        self.assertEqual(n, 2)
+        self.assertEqual(set(form.changes()), {'min_flake_area', 'color_mode'})
+        self.assertEqual(mine.read_bytes(), before)          # nothing written yet
+        out = self.tmp / 'export.json'
+        form.export_file(out)
+        self.assertEqual(DetectionConfig.load(out), DetectionConfig.load(other))
+        self.assertEqual(json.loads(out.read_text())['min_flake_area'], 4321)
+
+    def test_export_profile_and_open_it(self):
+        import json
+        from gui.app import MainWindow
+        from gui.services.profiles import load_profile
+        from PySide6.QtCore import QSettings
+        settings = QSettings('FlakeForge', 'GUI')
+        old_profile = settings.value('run/profile')
+        win = MainWindow(REPO / 'config' / 'TS34001.json')
+        try:
+            ct = win.config_tab
+            originals = {s: f.path.read_bytes() for s, f in ct.forms.items()}
+            ct.forms['grid'].rows['grid_pitch_um'].editor.set_value(321.0)   # unsaved edit goes into the export
+            path = ct.export_profile(self.tmp / 'exp', 'myprof')
+            ct.revert()
+            self.assertEqual({s: f.path.read_bytes() for s, f in ct.forms.items()}, originals)
+            prof = load_profile(path)
+            self.assertEqual(prof.grid_config, self.tmp / 'exp' / 'myprof_grid.json')
+            self.assertEqual(json.loads(prof.grid_config.read_text())['grid_pitch_um'], 321.0)
+            # the Run tab opens a profile outside config/ instead of falling back to another one
+            win.run_tab.select_profile(path)
+            self.assertEqual(win.run_tab.profile.path.resolve(), path.resolve())
+            self.assertEqual(ct.forms['grid'].path.resolve(), prof.grid_config.resolve())
+            self.assertEqual(ct.forms['grid'].rows['grid_pitch_um'].editor.value(), 321.0)
+        finally:
+            if old_profile is None:
+                settings.remove('run/profile')
+            else:
+                settings.setValue('run/profile', old_profile)
+            win.deleteLater()
+
+
 if __name__ == '__main__':
     unittest.main()
