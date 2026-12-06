@@ -55,6 +55,9 @@ def _background_rgb_for(detection: DetectionConfig) -> tuple[int, int, int]:
     from THIS call's own detection.substrate_hsv_range instead makes it
     correct for any dataset by construction, not by coincidence.
     """
+    if getattr(detection, 'substrate_color_mode', 'hsv') == 'rgb':
+        r = detection.substrate_rgb_range
+        return (round((r.r_min + r.r_max) / 2), round((r.g_min + r.g_max) / 2), round((r.b_min + r.b_max) / 2))
     s = detection.substrate_hsv_range
     h_mid = (s.h_min + s.h_max) / 2
     s_mid = (s.s_min + s.s_max) / 2

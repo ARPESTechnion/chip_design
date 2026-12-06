@@ -9,6 +9,9 @@ job).
 - chip bounds from the template CIF (contact_placement.cif_export.chip_bounds_from_cif)
   and the contact keep-out margin (chip_border_margin_um);
 - the crosshair template with its measured core offset (markers._template_core_offset);
+- the template CIF itself (the profile's template_cif_path, or any CIF
+  loaded with "Load grid mask…"), per layer in its CleWin colours; an
+  image of a grid can be converted to such a mask (grid_mask_dialog);
 - hover = grid ID + absolute coordinate; the rightmost column is flagged,
   since an image named there has no right-hand marker (default pair
   direction col+1) and fails calibration.
@@ -20,13 +23,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QSplitter, QVBoxLayout, QWidget,
+    QCheckBox, QFileDialog, QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QScrollArea, QSplitter, QVBoxLayout, QWidget,
 )
 
-from .services.profiles import Profile, resolve
+from .services.cif_view import CifDrawing, read_cif
+from .services.profiles import REPO, Profile, resolve
 
 N = 25  # grid letters A..Y (calibration._ALPHABET_SIZE)
 LETTERS = [chr(ord('A') + i) for i in range(N)]
@@ -110,10 +115,29 @@ class _View(QGraphicsView):
         self.tab.fit()
 
 
+def layer_path(layer) -> QPainterPath:
+    path = QPainterPath()
+    path.setFillRule(Qt.FillRule.WindingFill)
+    for x0, y0, w, h in layer.boxes:
+        path.addRect(QRectF(x0, -(y0 + h), w, h))
+    for pts in layer.polygons:
+        path.addPolygon(QPolygonF([QPointF(x, -y) for x, y in pts]))
+        path.closeSubpath()
+    return path
+
+
 class ChipGridTab(QWidget):
+    use_template_requested = Signal(object)   # path of a CIF to make the profile's template
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.profile: Profile | None = None
+        self.mask_path: Path | None = None        # a CIF loaded with "Load grid mask…" (else the template)
+        self.drawing: CifDrawing | None = None
+        self._cif_cache: dict = {}
+        self._paths: dict = {}
+        self.layer_items: dict = {}
+        self.layer_checks: dict[str, QCheckBox] = {}
         self.grid_cfg = None
         self.margin_um: float | None = None
         self.bounds = None
@@ -125,6 +149,22 @@ class ChipGridTab(QWidget):
         self.title = QLabel('No profile')
         self.title.setStyleSheet('font-weight: bold')
         top.addWidget(self.title, 1)
+        self.show_template = QCheckBox('Show template')
+        self.show_template.setChecked(True)
+        self.show_template.toggled.connect(self._apply_layer_visibility)
+        top.addWidget(self.show_template)
+        self.show_ids = QCheckBox('Grid IDs')
+        self.show_ids.setChecked(True)
+        self.show_ids.toggled.connect(self._redraw)
+        top.addWidget(self.show_ids)
+        load = QPushButton('Load grid mask…')
+        load.setToolTip('Show any CIF mask (e.g. a different chip template) under the grid.')
+        load.clicked.connect(self._load_mask_dialog)
+        top.addWidget(load)
+        conv = QPushButton('Convert grid image to mask…')
+        conv.setToolTip('Threshold an image of the grid into polygons and save them as a CIF mask.')
+        conv.clicked.connect(self._convert_image)
+        top.addWidget(conv)
         fit = QPushButton('Fit')
         fit.clicked.connect(self.fit)
         top.addWidget(fit)
@@ -148,6 +188,24 @@ class ChipGridTab(QWidget):
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         sv.addWidget(self.info)
+        sv.addWidget(QLabel('<b>Mask layers</b>'))
+        self.mask_label = QLabel()
+        self.mask_label.setWordWrap(True)
+        sv.addWidget(self.mask_label)
+        self.layers_box = QWidget()
+        self.layers_grid = QGridLayout(self.layers_box)
+        self.layers_grid.setContentsMargins(0, 0, 0, 0)
+        sv.addWidget(self.layers_box)
+        mb = QHBoxLayout()
+        self.use_btn = QPushButton('Use as profile template')
+        self.use_btn.setToolTip("Save this CIF as template_cif_path in the profile's grid-prep config.")
+        self.use_btn.clicked.connect(lambda: self.use_template_requested.emit(self.mask_path))
+        self.back_btn = QPushButton("Back to profile's template")
+        self.back_btn.clicked.connect(lambda: self.load_mask(None))
+        mb.addWidget(self.use_btn)
+        mb.addWidget(self.back_btn)
+        mb.addStretch(1)
+        sv.addLayout(mb)
         sv.addWidget(QLabel('<b>Crosshair template</b> (red + = measured core, grey + = image centre)'))
         self.template_view = QLabel()
         self.template_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -160,7 +218,10 @@ class ChipGridTab(QWidget):
         self.warnings.setWordWrap(True)
         sv.addWidget(self.warnings)
         sv.addStretch(1)
-        split.addWidget(side)
+        side_scroll = QScrollArea()
+        side_scroll.setWidget(side)
+        side_scroll.setWidgetResizable(True)
+        split.addWidget(side_scroll)
         split.setSizes([950, 420])
         v.addWidget(split, 1)
 
@@ -173,6 +234,7 @@ class ChipGridTab(QWidget):
             return
         self.title.setText(f'Chip & grid of {profile.name}')
         self._drawn_key = None
+        self.mask_path = None
         try:
             from contact_placement.config import ContactPlacementConfig
             from grid_preperation.config import CifExportConfig
@@ -200,26 +262,89 @@ class ChipGridTab(QWidget):
             return   # an edit to some other field: nothing to redraw
         self._drawn_key = key
         self.bounds, self.bounds_source = chip_bounds(c)
+        self._load_drawing()
         self._draw()
         self._fill_side()
 
+    # ------------------------------------------------------------------ mask --
+
+    def template_path(self) -> Path | None:
+        return resolve(getattr(self.grid_cfg, 'template_cif_path', None)) if self.grid_cfg else None
+
+    def load_mask(self, path: Path | None) -> None:
+        """Show this CIF under the grid (None: the profile's template)."""
+        self.mask_path = Path(path) if path else None
+        if self.grid_cfg is not None:
+            self._load_drawing()
+            self._draw(fit=False)
+            self._fill_side()
+
+    def _load_mask_dialog(self) -> None:
+        start = str((self.mask_path or self.template_path() or REPO).parent)
+        p, _ = QFileDialog.getOpenFileName(self, 'Grid mask (CIF)', start, 'CIF (*.cif);;All files (*)')
+        if p:
+            self.load_mask(Path(p))
+
+    def _convert_image(self) -> None:
+        from .grid_mask_dialog import GridImageToMaskDialog
+        dlg = GridImageToMaskDialog(self, self.bounds, self.grid_cfg)
+        if dlg.exec() and dlg.saved_path is not None:
+            self.load_mask(dlg.saved_path)
+
+    def _load_drawing(self) -> None:
+        path = self.mask_path or self.template_path()
+        self.drawing, self.drawing_error = None, ''
+        if path is None or not path.exists():
+            self.drawing_error = f'not found: {path}' if path else 'no template_cif_path set'
+            return
+        key = (str(path.resolve()), path.stat().st_mtime)
+        if key not in self._cif_cache:
+            try:
+                d = read_cif(path)
+            except Exception as e:  # noqa: BLE001
+                self.drawing_error = f'{path.name}: {e}'
+                return
+            self._cif_cache = {key: (d, {n: layer_path(l) for n, l in d.layers.items()})}
+        self.drawing, self._paths = self._cif_cache[key]
+
+    def _apply_layer_visibility(self) -> None:
+        on = self.show_template.isChecked()
+        for name, item in self.layer_items.items():
+            cb = self.layer_checks.get(name)
+            item.setVisible(on and (cb is None or cb.isChecked()))
+
+    def _redraw(self) -> None:
+        if self.grid_cfg is not None:
+            self._draw(fit=False)
+
     # ------------------------------------------------------------------ draw --
 
-    def _draw(self) -> None:
+    def _draw(self, fit: bool = True) -> None:
         cfg = self.grid_cfg
         s = self.scene
         s.clear()
+        self.layer_items = {}
         pitch = cfg.grid_pitch_um
         # scene coordinates: x = X_um, y = -Y_um (Qt's y axis points down)
         if self.bounds is not None:
             x0, y0, x1, y1 = self.bounds
-            s.addRect(QRectF(x0, -y1, x1 - x0, y1 - y0), QPen(QColor('#333'), 0), QBrush(QColor('#ffffff')))
+            s.addRect(QRectF(x0, -y1, x1 - x0, y1 - y0), QPen(QColor('#333'), 0),
+                      QBrush(QColor('#ffffff'))).setZValue(-3)
             m = self.margin_um or 0
             if m and x1 - x0 > 2 * m and y1 - y0 > 2 * m:
                 pen = QPen(QColor('#c62828'), 0, Qt.PenStyle.DashLine)
                 s.addRect(QRectF(x0 + m, -(y1 - m), x1 - x0 - 2 * m, y1 - y0 - 2 * m), pen)
                 t = s.addText(f'contact keep-out {m:g} µm', QFont('Segoe UI', 1))
                 self._place_text(t, x0 + m, y1 - m, 0.22 * pitch, QColor('#c62828'))
+        # the template / loaded mask, one item per layer
+        if self.drawing is not None:
+            for name, layer in self.drawing.layers.items():
+                fill = QColor(layer.fill)
+                fill.setAlpha(150)
+                item = s.addPath(self._paths[name], QPen(Qt.PenStyle.NoPen), QBrush(fill))
+                item.setZValue(-2)
+                self.layer_items[name] = item
+            self._apply_layer_visibility()
         # edge column
         ex, _ = placement_um(0, N - 1, cfg)
         _, ey0 = placement_um(N - 1, 0, cfg)
@@ -243,8 +368,9 @@ class ChipGridTab(QWidget):
                 x, y = placement_um(r, c, cfg)
                 item = s.addRect(QRectF(x - dot / 2, -y - dot / 2, dot, dot), QPen(Qt.PenStyle.NoPen), brush)
                 item.setToolTip(f'{grid_id(r, c)}: X = {x:g} µm, Y = {y:g} µm')
-                t = s.addText(grid_id(r, c))
-                self._place_text(t, x + dot * 0.7, y - dot * 0.2, 0.2 * pitch, QColor('#455a64'))
+                if self.show_ids.isChecked():
+                    t = s.addText(grid_id(r, c))
+                    self._place_text(t, x + dot * 0.7, y - dot * 0.2, 0.2 * pitch, QColor('#455a64'))
         # row / column letters outside the grid
         for i, L in enumerate(LETTERS):
             x, y = placement_um(0, i, cfg)
@@ -272,7 +398,8 @@ class ChipGridTab(QWidget):
                          0.25 * pitch, QColor('#1565c0'))
         rect = s.itemsBoundingRect()
         s.setSceneRect(rect.adjusted(-pitch, -pitch, pitch, pitch))
-        self.fit()
+        if fit:
+            self.fit()
 
     @staticmethod
     def _place_text(item, x_um: float, y_um: float, height_um: float, color: QColor) -> None:
@@ -333,8 +460,42 @@ class ChipGridTab(QWidget):
             self.template_info.setText(
                 f'<code>{path.name}</code>, {w} × {h} px. Core at ({offset[0]:.1f}, {offset[1]:.1f}) px, '
                 f'({offset[0] - w / 2:+.1f}, {offset[1] - h / 2:+.1f}) px from the image centre.')
+        self._fill_layers()
         warns = warnings_for(cfg, self.bounds, self.margin_um)
         self.warnings.setText(''.join(f"<p style='color:#b26a00'>⚠ {w}</p>" for w in warns))
+
+    def _fill_layers(self) -> None:
+        while self.layers_grid.count():
+            w = self.layers_grid.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        old = {n: cb.isChecked() for n, cb in self.layer_checks.items()}
+        self.layer_checks = {}
+        tpl = self.template_path()
+        shown = self.mask_path or tpl
+        if self.drawing is None:
+            self.mask_label.setText(f"<span style='color:#c62828'>Mask: {self.drawing_error}</span>")
+        else:
+            src = 'the profile\'s template' if self.mask_path is None else 'loaded mask (not the profile\'s template)'
+            b = self.drawing.bounds
+            ext = f', extent X {b[0]:g} … {b[2]:g}, Y {b[1]:g} … {b[3]:g} µm' if b else ''
+            self.mask_label.setText(f'<code>{shown.name}</code> — {src}{ext}')
+            for i, (name, layer) in enumerate(self.drawing.layers.items()):
+                cb = QCheckBox(name)
+                cb.setChecked(old.get(name, True))
+                cb.toggled.connect(self._apply_layer_visibility)
+                sw = QLabel()
+                sw.setFixedSize(28, 16)
+                sw.setStyleSheet(f'background: {layer.fill}; border: 1px solid {layer.outline}')
+                self.layers_grid.addWidget(sw, i, 0)
+                self.layers_grid.addWidget(cb, i, 1)
+                self.layers_grid.addWidget(QLabel(f'{len(layer.boxes)} boxes, {len(layer.polygons)} polygons'), i, 2)
+                self.layer_checks[name] = cb
+            self._apply_layer_visibility()
+        same = self.mask_path is None or (tpl is not None and tpl.exists()
+                                          and self.mask_path.resolve() == tpl.resolve())
+        self.use_btn.setEnabled(not same and self.profile is not None)
+        self.back_btn.setEnabled(self.mask_path is not None)
 
     def hover(self, x_um: float, y_um: float) -> None:
         cfg = self.grid_cfg

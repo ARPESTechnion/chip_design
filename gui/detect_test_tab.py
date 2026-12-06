@@ -18,6 +18,7 @@ from pathlib import Path
 
 import cv2
 from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
@@ -34,13 +35,13 @@ LEGEND = ("<span style='color:#00a000'>■ passed</span> · <span style='color:#
           "<span style='color:#0050ff'>■ border</span> · <span style='color:#888'>■ shape</span> · "
           "<span style='color:#ff8c00'>■ colour</span> · <span style='color:#c8b400'>■ texture</span> · "
           "<span style='color:#a000a0'>■ isolation</span> · <span style='color:#ff00ff'>□ dark spot</span>")
-FLAKE_COLUMNS = ['Chosen', 'Score', 'Area px', 'Solidity', 'Colour frac.', 'Texture', 'Isolation']
+FLAKE_COLUMNS = ['#', 'Chosen', 'Score', 'Area px', 'Solidity', 'Colour frac.', 'Texture', 'Isolation']
 
 
 def detect_one(image: Path, config) -> tuple[object, object]:
     """(ImageResult or None, annotated BGR array or None) for one image."""
     from flake_detection.detector import _process_image
-    with tempfile.TemporaryDirectory(prefix='flakeforge_test_') as d:
+    with tempfile.TemporaryDirectory(prefix='flakeforge_test_', ignore_cleanup_errors=True) as d:
         result = _process_image(Path(image), config, Path(d))
         ann = Path(d) / Path(image).name
         annotated = cv2.imread(str(ann)) if ann.exists() else None
@@ -135,6 +136,16 @@ class DetectTestTab(QWidget):
         self.image_combo.setMinimumWidth(200)
         self.image_combo.currentIndexChanged.connect(self._on_combo)
         pick.addWidget(self.image_combo, 1)
+        self.prev_btn = QPushButton('◀')
+        self.prev_btn.setToolTip('Previous image (Page Up, or ← over the image)')
+        self.prev_btn.clicked.connect(lambda: self.step_image(-1))
+        self.next_btn = QPushButton('▶')
+        self.next_btn.setToolTip('Next image (Page Down, or → over the image)')
+        self.next_btn.clicked.connect(lambda: self.step_image(1))
+        for b in (self.prev_btn, self.next_btn):
+            b.setFixedWidth(36)
+        pick.insertWidget(1, self.prev_btn)
+        pick.addWidget(self.next_btn)
         browse = QPushButton('Browse…')
         browse.clicked.connect(self._browse)
         pick.addWidget(browse)
@@ -142,22 +153,42 @@ class DetectTestTab(QWidget):
         self.original_check.toggled.connect(self._show)
         pick.addWidget(self.original_check)
         rv.addLayout(pick)
-        self.view = ZoomView()
-        rv.addWidget(self.view, 3)
-        legend = QLabel(LEGEND)
-        rv.addWidget(legend)
         self.status = QLabel('Choose an image.')
         self.status.setWordWrap(True)
         rv.addWidget(self.status)
+        self.view = ZoomView()
+        vsplit = QSplitter(Qt.Orientation.Vertical)
+        vsplit.addWidget(self.view)
+        below = QWidget()
+        bv = QVBoxLayout(below)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.addWidget(QLabel(LEGEND + "  ·  click a row to highlight that flake"))
         self.flakes = QTableWidget(0, len(FLAKE_COLUMNS))
         self.flakes.setHorizontalHeaderLabels(FLAKE_COLUMNS)
         self.flakes.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.flakes.verticalHeader().setVisible(False)
         self.flakes.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.flakes.setMaximumHeight(180)
-        rv.addWidget(self.flakes, 1)
+        self.flakes.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.flakes.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.flakes.itemSelectionChanged.connect(self._highlight)
+        bv.addWidget(self.flakes, 1)
+        vsplit.addWidget(below)
+        vsplit.setStretchFactor(0, 4)
+        vsplit.setStretchFactor(1, 1)
+        vsplit.setSizes([620, 170])
+        rv.addWidget(vsplit, 1)
         split.addWidget(right)
-        split.setSizes([560, 820])
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        split.setSizes([470, 1030])
+        for key, d in ((Qt.Key.Key_PageUp, -1), (Qt.Key.Key_PageDown, 1)):
+            QShortcut(QKeySequence(key), self, lambda d=d: self.step_image(d),
+                      context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        for key, d in ((Qt.Key.Key_Left, -1), (Qt.Key.Key_Right, 1)):
+            QShortcut(QKeySequence(key), self.view, lambda d=d: self.step_image(d),
+                      context=Qt.ShortcutContext.WidgetShortcut)
+        self.other_form = None   # the Configuration tab's detection form (set by the main window)
+        self._result = None
         v.addWidget(split, 1)
 
         self._annotated = None
@@ -188,22 +219,34 @@ class DetectTestTab(QWidget):
             self.schedule()
 
     def set_image_folder(self, folder: Path | None) -> None:
-        current = self.image
+        """Fill the image list from a folder and show one image: the current
+        one if it is in the folder, else the last one used, else the first."""
         self.image_combo.blockSignals(True)
         self.image_combo.clear()
         if folder is not None and Path(folder).is_dir():
             for p in sorted(Path(folder).iterdir()):
                 if p.suffix.lower() in IMAGE_EXT:
                     self.image_combo.addItem(p.name, str(p))
-        if current is not None and self.image_combo.findData(str(current)) < 0:
-            self.image_combo.addItem(current.name, str(current))
         self.image_combo.blockSignals(False)
-        if current is not None:
-            self.image_combo.setCurrentIndex(self.image_combo.findData(str(current)))
-        elif self.image_combo.count():
-            last = self.settings.value('detect_test/last_image', '')
-            i = self.image_combo.findData(last)
-            self.image_combo.setCurrentIndex(max(i, 0))   # -> _on_combo -> runs detection
+        for cand in (self.image, self.settings.value('detect_test/last_image', '') or None):
+            if cand is not None and self.image_combo.findData(str(cand)) >= 0:
+                target = Path(cand)
+                break
+        else:
+            target = Path(self.image_combo.itemData(0)) if self.image_combo.count() else self.image
+        if target is not None:
+            self.set_image(target)   # also re-selects it in the list
+        self._update_step_buttons()
+
+    def step_image(self, d: int) -> None:
+        i = self.image_combo.currentIndex() + d
+        if 0 <= i < self.image_combo.count():
+            self.set_image(Path(self.image_combo.itemData(i)))
+
+    def _update_step_buttons(self) -> None:
+        i, n = self.image_combo.currentIndex(), self.image_combo.count()
+        self.prev_btn.setEnabled(i > 0)
+        self.next_btn.setEnabled(0 <= i < n - 1)
 
     def _apply_filter(self) -> None:
         self.form.apply_filter(self.advanced_check.isChecked(), self.filter_edit.text())
@@ -214,12 +257,32 @@ class DetectTestTab(QWidget):
         self.dirty_label.setText('Edited — not saved to the profile yet' if dirty else '')
 
     def apply_to_profile(self) -> int:
+        """Save the edited values into the profile's detection file. If the
+        Configuration tab has its own unsaved edits of the same file, ask
+        first: they are discarded (that tab reloads the file)."""
+        changes = self.form.changes()
+        if not changes:
+            return 0
+        other = self.other_form
+        if other is not None and other.path is not None and self.form.path is not None \
+                and other.path.resolve() == self.form.path.resolve() and other.changes():
+            names = ', '.join(sorted(other.changes()))
+            ans = QMessageBox.question(
+                self, 'Unsaved edits in the Configuration tab',
+                f"The Configuration tab has unsaved edits of the same detection file ({names}).\n\n"
+                "Apply these test values and discard those edits?")
+            if ans != QMessageBox.StandardButton.Yes:
+                return 0
+            other.revert()
         try:
             n = self.form.save()
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, 'Not saved', str(e))
             return 0
-        self.dirty_label.setText(f'Saved {n} value(s) to {self.form.path.name}')
+        shown = ', '.join(sorted(changes)[:6]) + (' …' if len(changes) > 6 else '')
+        self.dirty_label.setText(f"<span style='color:#2e7d32'>Saved {n} value(s) to {self.form.path.name}: "
+                                 f"{shown}</span>")
+        self.dirty_label.setToolTip('\n'.join(f'{k} = {v}' for k, v in sorted(changes.items())))
         return n
 
     # ---------------------------------------------------------------- image --
@@ -244,9 +307,12 @@ class DetectTestTab(QWidget):
         self.image_combo.blockSignals(True)
         self.image_combo.setCurrentIndex(self.image_combo.findData(str(self.image)))
         self.image_combo.blockSignals(False)
+        self._update_step_buttons()
         self.settings.setValue('detect_test/last_image', str(self.image))
         RangeEditor.sample_image = self.image   # the eyedropper opens on this image
         self._annotated = None
+        self._result = None
+        self.flakes.setRowCount(0)
         self.view.set_image_file(self.image)
         self.run_now()
 
@@ -280,6 +346,10 @@ class DetectTestTab(QWidget):
             self.status.setText(f"<span style='color:#c62828'>{error}</span>")
             return
         self._annotated = annotated
+        self._result = result
+        self.flakes.blockSignals(True)
+        self.flakes.clearSelection()
+        self.flakes.blockSignals(False)
         self._show(keep_view=True)
         flakes = result.flakes
         chosen = [f for f in flakes if f.chosen]
@@ -291,7 +361,7 @@ class DetectTestTab(QWidget):
             + f" · {seconds:.1f}s")
         self.flakes.setRowCount(len(flakes))
         for r, f in enumerate(flakes):
-            for c, text in enumerate(['yes' if f.chosen else '', f'{f.final_score:.2f}', f'{f.area_px:.0f}',
+            for c, text in enumerate([str(r + 1), 'yes' if f.chosen else '', f'{f.final_score:.2f}', f'{f.area_px:.0f}',
                                       f'{f.solidity:.2f}', f'{f.color_fraction:.2f}', f'{f.texture_score:.2f}',
                                       f'{f.isolation_score:.2f}']):
                 self.flakes.setItem(r, c, QTableWidgetItem(text))
@@ -301,8 +371,21 @@ class DetectTestTab(QWidget):
             return
         if self.original_check.isChecked() or self._annotated is None:
             self.view.set_image_file(self.image)
-        else:
-            self.view.set_array(self._annotated, keep_view=keep_view)
+            return
+        arr = self._annotated
+        row = self.flakes.currentRow() if self.flakes.selectedItems() else -1
+        if self._result is not None and 0 <= row < len(self._result.flakes):
+            x, y, w, h = (int(v) for v in self._result.flakes[row].bbox)
+            arr = arr.copy()
+            pad = max(6, int(0.15 * max(w, h)))
+            th = max(2, arr.shape[1] // 400)
+            cv2.rectangle(arr, (x - pad, y - pad), (x + w + pad, y + h + pad), (255, 255, 0), th)
+            cv2.putText(arr, f'#{row + 1}', (x - pad, max(14, y - pad - 6)), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.5 + th * 0.2, (255, 255, 0), th)
+        self.view.set_array(arr, keep_view=keep_view)
+
+    def _highlight(self) -> None:
+        self._show(keep_view=True)
 
     def wait_idle(self, timeout_ms: int = 60_000) -> bool:
         """For tests: let the pending debounce fire and the worker finish."""

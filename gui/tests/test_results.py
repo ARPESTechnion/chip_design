@@ -191,6 +191,50 @@ class TestDetectionTest(unittest.TestCase):
         diff = sum(a != b for a, b in zip(before.splitlines(), cfg_copy.read_bytes().splitlines()))
         self.assertEqual(diff, 2)
 
+    def test_folder_selection_steps_and_highlight(self):
+        prof = load_profile(REPO / 'config' / 'TS34001.json')
+        cfg_copy = self.tmp / 'det.json'
+        shutil.copyfile(prof.stage_configs['detection'], cfg_copy)
+        folder = self.tmp / 'imgs'
+        folder.mkdir()
+        for name in ('AB.png', 'AC.png'):
+            shutil.copyfile(self.image, folder / name)
+        tab = DetectTestTab()
+        tab.settings.remove('detect_test/last_image')
+        tab.form.load(cfg_copy)
+        # filling the list always loads the selected image (it used to stay blank)
+        tab.set_image_folder(folder)
+        self.assertEqual(tab.image, folder / 'AB.png')
+        self.assertEqual(tab.image_combo.currentData(), str(folder / 'AB.png'))
+        self.assertTrue(tab.wait_idle())
+        self.assertGreater(tab.flakes.rowCount(), 0)
+        # refilling keeps the current image; stepping moves through the list
+        tab.step_image(1)
+        self.assertEqual(tab.image, folder / 'AC.png')
+        self.assertFalse(tab.next_btn.isEnabled())
+        tab.set_image_folder(folder)
+        self.assertEqual(tab.image, folder / 'AC.png')
+        self.assertTrue(tab.wait_idle())
+        # selecting a flake row draws a highlight box on the shown image
+        tab.flakes.selectRow(0)
+        self.assertEqual(tab.flakes.currentRow(), 0)
+
+    def test_colour_picker(self):
+        from PySide6.QtCore import QRectF
+        from flake_detection.config import HSVRange
+        from gui.widgets import PickFromImageDialog
+        d = PickFromImageDialog(None, 'HSVRange', self.image, HSVRange)
+        d.select(QRectF(10, 10, 20, 20))
+        one = dict(d.result_range)
+        d.select(QRectF(200, 200, 20, 20), add=True)   # Shift+drag: two regions together
+        self.assertEqual(len(d.pixels), 2)
+        self.assertEqual(sum(len(p) for p in d.pixels), 800)
+        d.select(QRectF(10, 10, 20, 20))                # plain drag: replaces
+        self.assertEqual(d.result_range, one)
+        d.show_mask.setChecked(True)
+        self.assertFalse(d.view.overlay.pixmap().isNull())
+        d.close()
+
 
 def tearDownModule():
     shutil.rmtree(_TMP, ignore_errors=True)

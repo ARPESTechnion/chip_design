@@ -27,6 +27,13 @@ class RGBRange:
     b_min: int = 0
     b_max: int = 255
 
+    def in_range(self, image_bgr: np.ndarray) -> np.ndarray:
+        """uint8 mask (255 = inside) of the BGR image's pixels in this range."""
+        import cv2
+        return cv2.inRange(image_bgr,
+                           np.array([self.b_min, self.g_min, self.r_min], dtype=np.uint8),
+                           np.array([self.b_max, self.g_max, self.r_max], dtype=np.uint8))
+
 
 @dataclass
 class HSVRange:
@@ -79,6 +86,12 @@ class HSVRange:
         upper = np.array([_hue(self.h_max), _pct(self.s_max), _pct(self.v_max)], dtype=np.uint8)
         return lower, upper
 
+    def in_range(self, image_bgr: np.ndarray) -> np.ndarray:
+        """uint8 mask (255 = inside) of the BGR image's pixels in this range."""
+        import cv2
+        lower, upper = self.to_opencv_bounds()
+        return cv2.inRange(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV), lower, upper)
+
 
 @dataclass
 class DetectionConfig:
@@ -119,12 +132,24 @@ class DetectionConfig:
     appearing as candidates and generating spurious red annotations.
     """
 
+    marker_color_mode: Literal['rgb', 'hsv'] = 'rgb'
+    """Colour space of the marker dot colour: 'rgb' uses marker_rgb_range,
+    'hsv' uses marker_hsv_range."""
+
     marker_rgb_range: RGBRange = field(
         default_factory=lambda: RGBRange(
             r_min=220, r_max=255, g_min=160, g_max=220, b_min=220, b_max=255
         )
     )
-    """RGB range of the pink marker dot pixels."""
+    """RGB range of the pink marker dot pixels (active when marker_color_mode='rgb')."""
+
+    marker_hsv_range: HSVRange = field(
+        default_factory=lambda: HSVRange(
+            h_min=270, h_max=340, s_min=5, s_max=35, v_min=85, v_max=100
+        )
+    )
+    """HSV range of the pink marker dot pixels (active when marker_color_mode='hsv').
+    The default is roughly the same pink as marker_rgb_range's default."""
 
     marker_bright_threshold: int = 200
     """
@@ -144,6 +169,11 @@ class DetectionConfig:
     # Substrate detection (Stage 2)                                        #
     # ------------------------------------------------------------------ #
 
+    substrate_color_mode: Literal['rgb', 'hsv'] = 'hsv'
+    """Colour space of the substrate colour: 'hsv' uses substrate_hsv_range,
+    'rgb' uses substrate_rgb_range. Also used by grid_preperation (its
+    non-substrate mask and the background fill of the reconstructed image)."""
+
     substrate_hsv_range: HSVRange = field(
         default_factory=lambda: HSVRange(
             h_min=210, h_max=290, s_min=15.7, s_max=100.0, v_min=7.8, v_max=62.7
@@ -160,7 +190,17 @@ class DetectionConfig:
 
     Tune by widening until the background mask covers the substrate cleanly
     with no holes, then check that flake regions are excluded.
+    Active when substrate_color_mode='hsv'.
     """
+
+    substrate_rgb_range: RGBRange = field(
+        default_factory=lambda: RGBRange(
+            r_min=20, r_max=110, g_min=20, g_max=100, b_min=60, b_max=170
+        )
+    )
+    """RGB range of the substrate background colour (active when
+    substrate_color_mode='rgb'). The default is a rough blue/purple SiO2
+    guess: pick it from an image before using it."""
 
     # ------------------------------------------------------------------ #
     # Target color (Stage 4 — scoring only)                               #
@@ -439,9 +479,23 @@ class DetectionConfig:
         data['rgb_range'] = RGBRange(**_clean(data.pop('rgb_range')))
         data['hsv_range'] = HSVRange(**_clean(data.pop('hsv_range')))
         data['substrate_hsv_range'] = HSVRange(**_clean(data.pop('substrate_hsv_range')))
+        if 'substrate_rgb_range' in data:
+            data['substrate_rgb_range'] = RGBRange(**_clean(data.pop('substrate_rgb_range')))
         if 'marker_rgb_range' in data:
             data['marker_rgb_range'] = RGBRange(**_clean(data.pop('marker_rgb_range')))
+        if 'marker_hsv_range' in data:
+            data['marker_hsv_range'] = HSVRange(**_clean(data.pop('marker_hsv_range')))
         return cls(**data)
+
+    # Active range of each colour, by its *_color_mode
+    def target_range(self) -> RGBRange | HSVRange:
+        return self.rgb_range if self.color_mode == 'rgb' else self.hsv_range
+
+    def substrate_range(self) -> RGBRange | HSVRange:
+        return self.substrate_rgb_range if self.substrate_color_mode == 'rgb' else self.substrate_hsv_range
+
+    def marker_range(self) -> RGBRange | HSVRange:
+        return self.marker_hsv_range if self.marker_color_mode == 'hsv' else self.marker_rgb_range
 
     @classmethod
     def from_args(cls, args) -> DetectionConfig:

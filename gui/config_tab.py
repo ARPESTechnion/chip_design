@@ -53,6 +53,14 @@ def profiles_using(path: Path) -> list[str]:
     return out
 
 
+# detection colour modes: which range field each mode value uses
+MODE_RANGES = {
+    'color_mode': {'rgb': 'rgb_range', 'hsv': 'hsv_range'},
+    'substrate_color_mode': {'rgb': 'substrate_rgb_range', 'hsv': 'substrate_hsv_range'},
+    'marker_color_mode': {'rgb': 'marker_rgb_range', 'hsv': 'marker_hsv_range'},
+}
+
+
 class _Row:
     def __init__(self, spec: FieldSpec, label: QLabel, editor, reset: QToolButton, container: QWidget):
         self.spec, self.label, self.editor, self.reset, self.container = spec, label, editor, reset, container
@@ -196,7 +204,7 @@ class StageForm(QWidget):
 
     def _on_edit(self, spec: FieldSpec) -> None:
         self._refresh(spec.key)
-        if spec.key == 'search.strategy':
+        if spec.key == 'search.strategy' or spec.key in MODE_RANGES:
             self._apply_dependencies()
         dirty = bool(self.loaded is not None and self.changes())
         if dirty != self._dirty:
@@ -224,14 +232,28 @@ class StageForm(QWidget):
         self.dirty_changed.emit(self._dirty)
 
     def _apply_dependencies(self) -> None:
-        """The placement-search fields only matter when strategy == 'search'."""
-        if 'search.strategy' not in self.rows:
-            return
-        on = self.rows['search.strategy'].editor.value() == 'search'
-        for k, row in self.rows.items():
-            if k.startswith('search.') and k != 'search.strategy':
+        """Grey out fields that the current values make unused: the
+        placement-search fields unless strategy == 'search', and each colour
+        range that its *_color_mode doesn't select."""
+        if 'search.strategy' in self.rows:
+            on = self.rows['search.strategy'].editor.value() == 'search'
+            for k, row in self.rows.items():
+                if k.startswith('search.') and k != 'search.strategy':
+                    row.container.setEnabled(on)
+                    row.label.setEnabled(on)
+        for mode_key, ranges in MODE_RANGES.items():
+            if mode_key not in self.rows:
+                continue
+            mode = self.rows[mode_key].editor.value()
+            for value, key in ranges.items():
+                if key not in self.rows:
+                    continue
+                row, on = self.rows[key], value == mode
                 row.container.setEnabled(on)
                 row.label.setEnabled(on)
+                tip = self.rows[key].editor.toolTip().split('<br><i>')[0]
+                note = '' if on else f"<br><i>Not used: {mode_key} is '{mode}'.</i>"
+                row.label.setToolTip(tip + note)
 
     def apply_filter(self, show_advanced: bool, text: str) -> None:
         text = text.lower().strip()

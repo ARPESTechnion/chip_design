@@ -180,9 +180,19 @@ reset button, and unsaved edits are marked with •. Fields that only matter
 when tuning are hidden until you tick **Show advanced** (every Hall bar and Ring
 field is always shown); the placement search
 settings are among them, and are greyed out unless `strategy` is `search`.
-Colour ranges are edited in the common HSV scale (H 0–360, S/V 0–100) and
-have **Pick from image…**, which sets the range from a rectangle you drag
-over a sample image.
+Each colour range (target flake colour, substrate, markers) has a mode
+field, `rgb` or `hsv`, and the range the mode does not use is greyed out.
+HSV ranges use the common scale (H 0–360, S/V 0–100).
+
+**Pick from image…** opens the colour picker, on the current Detection-test
+image if there is one. Drag a rectangle over the colour you want; a click
+takes a 5 × 5 px spot, and **Shift**+drag adds more regions. For each channel
+the range is the 2nd–98th percentile of all selected pixels, so a few stray
+pixels don't stretch it. The wheel zooms and right-drag pans. Big swatches
+show the range's min, max and the selection's mean colour, and **Show
+matching pixels** highlights everything the range catches in the image.
+
+![Colour picker: two regions of substrate selected, matching pixels shown in cyan](docs/images/gui_color_picker.png)
 
 **Save changes** writes only the values you edited into the existing JSON
 file, keeping its `_comment` keys, order and layout. **Save as new profile…**
@@ -218,9 +228,12 @@ Runs flake detection on one image, inside the GUI (no MATLAB, no output
 folder), in under a second. Every parameter change reruns it, so you can
 watch what a threshold does. The annotated image uses the colours of
 [Running `flake_detection` alone](#running-flake_detection-alone), and the
-table lists every size-passing candidate with its scores. **Apply to
-profile** saves the edited values into the profile's detection config, the
-same way the Configuration tab does.
+table lists every size-passing candidate with its scores; click a row to
+box that flake on the image. ◀ / ▶ (or Page Up / Page Down, or ← / → over
+the image) step through the input folder. **Apply to profile** saves the
+edited values into the profile's detection config, the same way the
+Configuration tab does, and lists what it saved. If the Configuration tab has
+its own unsaved edits of the same file, it asks before discarding them.
 
 ### Results
 
@@ -265,6 +278,24 @@ and warnings for the rightmost column (no right-hand marker, so images named
 there fail calibration) and for a grid that extends past the chip. It
 updates as you edit those fields in the Configuration tab.
 
+The template CIF (`template_cif_path`) is drawn under the grid in its CleWin
+layer colours; each layer can be hidden, and **Grid IDs** hides the ID
+labels. Its own marker labels should sit on the computed grid IDs.
+
+- **Load grid mask…** shows any other CIF instead. **Use as profile
+  template** saves it as `template_cif_path` in the grid-prep config (only
+  that value changes); **Back to profile's template** returns.
+- **Convert grid image to mask…** turns an image of the grid (photo, scan,
+  screenshot) into a CIF mask. It thresholds the image (Otsu, or a manual
+  threshold; **Invert** for dark features), keeps the outer outlines of the
+  regions larger than *Min area* and simplifies them, then places them on the
+  chip with a scale in µm/px (**Fit to chip width** uses the template's chip
+  width) and the chip position of the image centre. The preview shows the
+  polygons in red. The saved CIF uses the pipeline's units and opens in
+  CleWin.
+
+![Convert grid image to mask](docs/images/gui_grid_mask.png)
+
 ## Configuration
 
 Every stage has its own JSON config (a serialized dataclass — see the
@@ -301,9 +332,14 @@ and **Interactive alignment** below.
 
 ### `flake_detection`'s config (e.g. `flake_detection/config/orange_flakes_tuned.json`)
 
-- **`substrate_hsv_range`** — the bare-chip background color (HSV). Everything
-  *outside* this range is treated as potential flake material. Tune this
-  first if detection is missing real flakes or flagging substrate as one.
+- **`substrate_color_mode`** (`'hsv'`, default, or `'rgb'`) +
+  **`substrate_hsv_range`**/**`substrate_rgb_range`** — the bare-chip
+  background color. Everything *outside* this range is treated as potential
+  flake material. Tune this first if detection is missing real flakes or
+  flagging substrate as one.
+- **`marker_color_mode`** (`'rgb'`, default, or `'hsv'`) +
+  **`marker_rgb_range`**/**`marker_hsv_range`** — the grid-marker color,
+  removed from the candidate mask when `marker_removal_enabled` is on.
 - **`color_mode`** (`'hsv'` or `'rgb'`) + **`hsv_range`**/**`rgb_range`** — the
   target flake color used for scoring (not for the substrate mask above).
 - **`min_color_fraction`** — hard cutoff: a candidate region is discarded

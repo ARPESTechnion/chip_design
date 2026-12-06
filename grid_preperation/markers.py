@@ -280,9 +280,7 @@ def _non_substrate_mask(
     back to 0.52-0.98 with zero cost to the marker's own thick strokes,
     which comfortably survive a 3px kernel unlike a 1-2px original arm
     would. Opt in per-dataset via config.non_substrate_mask_open_px."""
-    image_hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
-    lower, upper = detection.substrate_hsv_range.to_opencv_bounds()
-    substrate_mask = cv2.inRange(image_hsv, lower, upper)
+    substrate_mask = detection.substrate_range().in_range(image_bgr)
     mask = cv2.bitwise_not(substrate_mask)
     if open_kernel_px > 0:
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (open_kernel_px, open_kernel_px))

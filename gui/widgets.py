@@ -11,11 +11,11 @@ import math
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel,
-    QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDialog, QGraphicsScene, QGraphicsView, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel,
+    QLineEdit, QPlainTextEdit, QPushButton, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .services.config_schema import FieldSpec
@@ -225,7 +225,7 @@ def _region_range(img_rgb: np.ndarray, kind: str) -> dict[str, float]:
     2nd-98th percentile so a few stray pixels don't stretch the range."""
     import cv2
 
-    px = img_rgb.reshape(-1, 3).astype(np.uint8)
+    px = np.asarray(img_rgb).reshape(-1, 3).astype(np.uint8)
     if kind == 'RGBRange':
         vals = px.astype(float)
         names = ('r', 'g', 'b')
@@ -240,85 +240,232 @@ def _region_range(img_rgb: np.ndarray, kind: str) -> dict[str, float]:
     return out
 
 
-class _PickCanvas(QLabel):
-    """Shows an image; drag a rectangle (or click) to select a region."""
-    picked = Signal(QRect)
+class _PickView(QGraphicsView):
+    """Zoomable image. Wheel = zoom, right/middle drag = pan, left drag =
+    select a rectangle (a click selects a 5x5 px square). Rectangles are in
+    image pixels."""
+    picked = Signal(QRectF, bool)   # rect in image px, add (Shift held)
 
     def __init__(self, pixmap: QPixmap):
         super().__init__()
-        self.setPixmap(pixmap)
-        self.setFixedSize(pixmap.size())
-        self._start: QPoint | None = None
-        self._rect: QRect | None = None
+        self.setScene(QGraphicsScene(self))
+        self.item = self.scene().addPixmap(pixmap)
+        self.overlay = self.scene().addPixmap(QPixmap())
+        self.overlay.setZValue(1)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setBackgroundBrush(QColor('#202020'))
+        self._start: QPointF | None = None
+        self._pan: QPoint | None = None
+        self._live = None
+        self.rects: list = []
+
+    def fit(self) -> None:
+        self.fitInView(self.item, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def zoom(self, f: float) -> None:
+        self.scale(f, f)
+
+    def wheelEvent(self, e) -> None:
+        self.zoom(1.25 if e.angleDelta().y() > 0 else 0.8)
 
     def mousePressEvent(self, e) -> None:
-        self._start = e.position().toPoint()
-        self._rect = QRect(self._start, QSize(1, 1))
-        self.update()
+        if e.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            self._pan = e.position().toPoint()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._start = self.mapToScene(e.position().toPoint())
+            self._live = self.scene().addRect(QRectF(self._start, self._start), QPen(QColor('#00e5ff'), 0))
+            self._live.setZValue(2)
 
     def mouseMoveEvent(self, e) -> None:
-        if self._start is not None:
-            self._rect = QRect(self._start, e.position().toPoint()).normalized()
-            self.update()
+        if self._pan is not None:
+            d = e.position().toPoint() - self._pan
+            self._pan = e.position().toPoint()
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - d.x())
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - d.y())
+        elif self._start is not None and self._live is not None:
+            self._live.setRect(QRectF(self._start, self.mapToScene(e.position().toPoint())).normalized())
 
     def mouseReleaseEvent(self, e) -> None:
-        if self._rect is not None:
-            r = self._rect
-            if r.width() < 3 and r.height() < 3:  # a click: a small square around it
-                r = QRect(r.center() - QPoint(2, 2), QSize(5, 5))
-            self.picked.emit(r)
-        self._start = None
+        if self._pan is not None:
+            self._pan = None
+            self.unsetCursor()
+            return
+        if self._start is None or self._live is None:
+            return
+        r = self._live.rect()
+        if r.width() < 2 and r.height() < 2:   # a click: a 5x5 px square around it
+            r = QRectF(r.center().x() - 2.5, r.center().y() - 2.5, 5, 5)
+            self._live.setRect(r)
+        add = bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        live, self._live, self._start = self._live, None, None
+        self.scene().removeItem(live)
+        self.picked.emit(r, add)
 
-    def paintEvent(self, e) -> None:
-        super().paintEvent(e)
-        if self._rect is not None:
-            p = QPainter(self)
-            p.setPen(QPen(QColor('#00e5ff'), 2))
-            p.drawRect(self._rect)
+    def mark(self, r: QRectF, add: bool) -> None:
+        """Draw a selected rectangle (replacing the others unless add)."""
+        if not add:
+            self.clear_marks()
+        it = self.scene().addRect(r, QPen(QColor('#00e5ff'), 0))
+        it.setZValue(2)
+        self.rects.append(it)
+
+    def clear_marks(self) -> None:
+        for it in self.rects:
+            self.scene().removeItem(it)
+        self.rects = []
+
+
+PICK_HELP = (
+    "<b>How the range is picked:</b> drag a rectangle over the colour you want (a click takes a 5×5 px spot). "
+    "<b>Shift</b>+drag adds more regions. For each channel ({chans}) the range is the 2nd–98th percentile of "
+    "all selected pixels, so a few stray pixels don't stretch it. "
+    "<b>Wheel</b> zooms, <b>right-drag</b> pans. Tick <i>Show matching pixels</i> to see what the range "
+    "catches in the whole image.")
 
 
 class PickFromImageDialog(QDialog):
-    """Eyedropper: drag over a region of a sample image to set the range."""
+    """Eyedropper: select one or more regions of a sample image to set the range."""
 
-    def __init__(self, parent, kind: str, image_path: Path):
+    def __init__(self, parent, kind: str, image_path: Path, cls=None):
         super().__init__(parent)
-        self.setWindowTitle(f'Pick a colour range from {image_path.name}')
-        self.kind = kind
-        img = QImage(str(image_path)).convertToFormat(QImage.Format.Format_RGB888)
-        self.scale = min(1.0, 1100 / max(1, img.width()), 750 / max(1, img.height()))
-        shown = img.scaled(int(img.width() * self.scale), int(img.height() * self.scale),
-                           Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        ptr = img.constBits()
-        self.array = np.frombuffer(ptr, np.uint8).reshape(img.height(), img.bytesPerLine())[:, :img.width() * 3] \
-            .reshape(img.height(), img.width(), 3).copy()
+        self.kind, self.cls = kind, cls
         self.result_range: dict | None = None
+        self.pixels: list[np.ndarray] = []
         v = QVBoxLayout(self)
-        v.addWidget(QLabel('Drag a rectangle over the colour you want (e.g. the flake, or bare substrate).'))
-        canvas = _PickCanvas(QPixmap.fromImage(shown))
-        canvas.picked.connect(self._picked)
-        scroll = QScrollArea()
-        scroll.setWidget(canvas)
-        v.addWidget(scroll, 1)
-        self.info = QLabel(' ')
+        chans = 'H, S, V' if kind == 'HSVRange' else 'R, G, B'
+        help_ = QLabel(PICK_HELP.format(chans=chans))
+        help_.setWordWrap(True)
+        v.addWidget(help_)
+        self.view = _PickView(QPixmap())
+        self.view.picked.connect(self.select)
+        bar = QHBoxLayout()
+        for text, fn in (('Zoom +', lambda: self.view.zoom(1.25)), ('Zoom −', lambda: self.view.zoom(0.8)),
+                         ('Fit', self.view.fit), ('1:1', self.view.resetTransform),
+                         ('Clear selection', self._clear), ('Other image…', self._other_image)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            bar.addWidget(b)
+        self.show_mask = QCheckBox('Show matching pixels')
+        self.show_mask.toggled.connect(self._update_overlay)
+        self.show_mask.setEnabled(cls is not None)
+        bar.addWidget(self.show_mask)
+        bar.addStretch(1)
+        v.addLayout(bar)
+        v.addWidget(self.view, 1)
+        sw = QHBoxLayout()
+        self.swatches: dict[str, QLabel] = {}
+        for key, title in (('min', 'Range min'), ('mean', 'Selection mean'), ('max', 'Range max')):
+            box = QVBoxLayout()
+            s = QLabel()
+            s.setFixedSize(110, 56)
+            box.addWidget(s)
+            box.addWidget(QLabel(title), 0, Qt.AlignmentFlag.AlignHCenter)
+            self.swatches[key] = s
+            sw.addLayout(box)
+        self.grad = QLabel()
+        self.grad.setFixedHeight(56)
+        self.grad.setMinimumWidth(200)
+        gbox = QVBoxLayout()
+        gbox.addWidget(self.grad)
+        gbox.addWidget(QLabel('min → max'), 0, Qt.AlignmentFlag.AlignHCenter)
+        sw.addLayout(gbox, 1)
+        v.addLayout(sw)
+        self.info = QLabel()
+        self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(self.info)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
         v.addWidget(self.buttons)
-        self.resize(min(1200, shown.width() + 60), min(900, shown.height() + 140))
+        self.resize(1250, 950)
+        self._load(image_path)
 
-    def _picked(self, r: QRect) -> None:
-        s = self.scale
-        x0, y0 = max(0, int(r.left() / s)), max(0, int(r.top() / s))
-        x1, y1 = min(self.array.shape[1], int(math.ceil((r.right() + 1) / s))), \
-            min(self.array.shape[0], int(math.ceil((r.bottom() + 1) / s)))
+    def _load(self, image_path: Path) -> None:
+        self.image_path = Path(image_path)
+        self.setWindowTitle(f'Pick a colour range — {self.image_path.name}')
+        img = QImage(str(image_path)).convertToFormat(QImage.Format.Format_RGB888)
+        self.array = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.bytesPerLine())[
+            :, :img.width() * 3].reshape(img.height(), img.width(), 3).copy()
+        self.view.item.setPixmap(QPixmap.fromImage(img))
+        self.view.scene().setSceneRect(QRectF(0, 0, img.width(), img.height()))
+        self._clear()
+        self.view.fit()
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self.view.fit()
+
+    def _other_image(self) -> None:
+        p, _ = QFileDialog.getOpenFileName(self, 'Sample image', str(self.image_path.parent),
+                                           'Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)')
+        if p:
+            RangeEditor.sample_image = Path(p)
+            self._load(Path(p))
+
+    def _clear(self) -> None:
+        self.view.clear_marks()
+        self.pixels = []
+        self.result_range = None
+        self.info.setText('Nothing selected yet.')
+        for s in self.swatches.values():
+            s.setStyleSheet('background: #444; border: 1px solid #888')
+        self.grad.setStyleSheet('border: 1px solid #888')
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        self._update_overlay()
+
+    def select(self, r: QRectF, add: bool = False) -> None:
+        """Select a region in image px (what a mouse drag does; Shift = add)."""
+        h, w = self.array.shape[:2]
+        x0, y0 = max(0, int(math.floor(r.left()))), max(0, int(math.floor(r.top())))
+        x1, y1 = min(w, int(math.ceil(r.right()))), min(h, int(math.ceil(r.bottom())))
         if x1 <= x0 or y1 <= y0:
             return
-        self.result_range = _region_range(self.array[y0:y1, x0:x1], self.kind)
-        self.info.setText('  '.join(f"{k} {v:g}" for k, v in self.result_range.items())
-                          + f"   ({(x1 - x0) * (y1 - y0)} px)")
+        if not add:
+            self.pixels = []
+        self.view.mark(QRectF(x0, y0, x1 - x0, y1 - y0), add)
+        self.pixels.append(self.array[y0:y1, x0:x1].reshape(-1, 3))
+        px = np.concatenate(self.pixels)
+        rr = self.result_range = _region_range(px, self.kind)
+        names = ('h', 's', 'v') if self.kind == 'HSVRange' else ('r', 'g', 'b')
+        n = len(self.pixels)
+        self.info.setText('   '.join(f"{c.upper()} {rr[c + '_min']:g}–{rr[c + '_max']:g}" for c in names)
+                          + f"     ({len(px)} px in {n} region{'s' if n > 1 else ''})")
+        lo, hi = range_colors(self.kind, rr)
+        mean = QColor(*[int(c) for c in px.mean(0)])
+        for key, c in (('min', lo), ('mean', mean), ('max', hi)):
+            self.swatches[key].setStyleSheet(f'background: {c.name()}; border: 1px solid #888')
+            self.swatches[key].setToolTip(c.name())
+        self.grad.setStyleSheet(
+            f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {lo.name()}, stop:1 {hi.name()});"
+            "border: 1px solid #888")
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(True)
+        self._update_overlay()
+
+    def _update_overlay(self) -> None:
+        if not (self.show_mask.isChecked() and self.result_range and self.cls is not None):
+            self.view.overlay.setPixmap(QPixmap())
+            return
+        import cv2
+        mask = self.cls(**self.result_range).in_range(cv2.cvtColor(self.array, cv2.COLOR_RGB2BGR))
+        h, w = mask.shape
+        rgba = np.zeros((h, w, 4), np.uint8)
+        rgba[mask > 0] = (0, 229, 255, 150)
+        q = QImage(rgba.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+        self.view.overlay.setPixmap(QPixmap.fromImage(q))
+
+
+def range_colors(kind: str, v: dict) -> tuple[QColor, QColor]:
+    """The colours at a range's min and max corners."""
+    out = []
+    for end in ('min', 'max'):
+        if kind == 'HSVRange':
+            out.append(QColor.fromHsvF(min(v[f'h_{end}'], 359.9) / 360.0, v[f's_{end}'] / 100.0,
+                                       v[f'v_{end}'] / 100.0))
+        else:
+            out.append(QColor(int(v[f'r_{end}']), int(v[f'g_{end}']), int(v[f'b_{end}'])))
+    return out[0], out[1]
 
 
 class RangeEditor(Editor):
@@ -347,7 +494,7 @@ class RangeEditor(Editor):
                 self.boxes[f'{ch}_{end}'] = b
                 g.addWidget(b)
         self.swatch = QLabel()
-        self.swatch.setFixedSize(46, 22)
+        self.swatch.setFixedSize(90, 30)
         g.addWidget(self.swatch)
         pick = QPushButton('Pick from image…')
         pick.clicked.connect(self._pick)
@@ -355,25 +502,21 @@ class RangeEditor(Editor):
         g.addStretch(1)
 
     def _paint_swatch(self) -> None:
-        v = {k: b.value() for k, b in self.boxes.items()}
-        cols = []
-        for end in ('min', 'max'):
-            if self.kind == 'HSVRange':
-                c = QColor.fromHsvF(min(v[f'h_{end}'], 359.9) / 360.0, v[f's_{end}'] / 100.0, v[f'v_{end}'] / 100.0)
-            else:
-                c = QColor(int(v[f'r_{end}']), int(v[f'g_{end}']), int(v[f'b_{end}']))
-            cols.append(c.name())
+        lo, hi = range_colors(self.kind, {k: b.value() for k, b in self.boxes.items()})
+        self.swatch.setToolTip(f'min {lo.name()}  ->  max {hi.name()}')
         self.swatch.setStyleSheet(
-            f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {cols[0]}, stop:1 {cols[1]});"
+            f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {lo.name()}, stop:1 {hi.name()});"
             "border: 1px solid #888")
 
     def _pick(self) -> None:
-        start = str(RangeEditor.sample_image or REPO / 'flakes')
-        p, _ = QFileDialog.getOpenFileName(self, 'Sample image', start, 'Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)')
-        if not p:
-            return
-        RangeEditor.sample_image = Path(p)
-        dlg = PickFromImageDialog(self, self.kind, Path(p))
+        img = RangeEditor.sample_image
+        if img is None or not Path(img).exists():
+            p, _ = QFileDialog.getOpenFileName(self, 'Sample image', str(REPO / 'flakes'),
+                                               'Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)')
+            if not p:
+                return
+            img = RangeEditor.sample_image = Path(p)
+        dlg = PickFromImageDialog(self, self.kind, Path(img), self.cls)
         if dlg.exec() and dlg.result_range:
             for k, val in dlg.result_range.items():
                 self.boxes[k].setValue(val)

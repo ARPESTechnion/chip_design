@@ -21,6 +21,8 @@ if str(REPO) not in sys.path:
 
 from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QTabWidget  # noqa: E402
 
+from config_io import merge_save  # noqa: E402
+
 from .chip_grid_tab import ChipGridTab  # noqa: E402
 from .config_tab import ConfigTab  # noqa: E402
 from .detect_test_tab import DetectTestTab  # noqa: E402
@@ -56,12 +58,14 @@ class MainWindow(QMainWindow):
             lambda: self.detect_tab.set_image_folder(self.run_tab._paths()[0]))
         # one detection file, two editors: a save in either reloads the other (if it has no edits)
         self.config_tab.forms['detection'].saved.connect(self.detect_tab.reload_if_clean)
+        self.detect_tab.other_form = self.config_tab.forms["detection"]
         self.detect_tab.form.saved.connect(self._reload_config_form)
         # results and history
         self.run_tab.run_finished.connect(lambda out: self.results_tab.load(Path(out)))
         self.run_tab.history_changed.connect(self.history_tab.refresh)
         self.results_tab.rerun_requested.connect(self._rerun)
         self.history_tab.open_requested.connect(self._open_results)
+        self.chip_tab.use_template_requested.connect(self.use_template)
         # the chip view follows the grid-prep / contacts forms live (unsaved edits included)
         for stage in ('grid', 'contacts'):
             form = self.config_tab.forms[stage]
@@ -104,6 +108,37 @@ class MainWindow(QMainWindow):
         self.config_tab.set_profile(profile)
         self.detect_tab.set_profile(profile, self.run_tab._paths()[0])
         self.chip_tab.set_profile(profile)
+
+    def use_template(self, path, confirm: bool = True) -> bool:
+        """Make a CIF the profile's template_cif_path (Chip & Grid's "Use as
+        profile template"). Saved straight into the grid-prep config file
+        (merge-save) unless that form has unsaved edits: then it becomes one
+        more edit there, saved with the rest."""
+        form = self.config_tab.forms['grid']
+        if path is None or form.path is None:
+            return False
+        path = Path(path).resolve()
+        try:
+            value = path.relative_to(REPO).as_posix()
+        except ValueError:
+            value = str(path)
+        editor = form.rows['template_cif_path'].editor
+        if form.changes():
+            editor.set_value(value)
+            QMessageBox.information(self, 'Template set', f"template_cif_path = {value}\n\nSet in Configuration → "
+                                    "Grid preparation, together with your other unsaved edits there: Save to keep it.")
+            return True
+        if confirm and QMessageBox.question(
+                self, 'Use as profile template',
+                f"Save template_cif_path = {value}\ninto {form.path.name}?\n\nThe grid prep stage splices "
+                "every image's CIF into this template, and contacts read the chip bounds from it."
+        ) != QMessageBox.StandardButton.Yes:
+            return False
+        merge_save(form.path, {'template_cif_path': value}, validate=form.cls.load)
+        form.load(form.path)
+        self.chip_tab.load_mask(None)
+        self._refresh_chip()
+        return True
 
     def _reload_config_form(self, path) -> None:
         form = self.config_tab.forms['detection']

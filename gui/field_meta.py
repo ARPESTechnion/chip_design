@@ -23,10 +23,14 @@ docstrings and "# ---- Title ---- #" banners), see config_schema.py.
 FIELD_META: dict[str, dict] = {
     # ---- detection ---------------------------------------------------
     'detection.marker_removal_enabled': {'advanced': False},
+    'detection.marker_color_mode': {'advanced': False, 'choices': ['rgb', 'hsv']},
     'detection.marker_rgb_range': {'advanced': False},
+    'detection.marker_hsv_range': {'advanced': False},
     'detection.marker_bright_threshold': {'advanced': True},
     'detection.marker_dilation_px': {'advanced': True, 'unit': 'px'},
+    'detection.substrate_color_mode': {'advanced': False, 'choices': ['hsv', 'rgb']},
     'detection.substrate_hsv_range': {'advanced': False},
+    'detection.substrate_rgb_range': {'advanced': False},
     'detection.color_mode': {'advanced': False},
     'detection.rgb_range': {'advanced': False},
     'detection.hsv_range': {'advanced': False},

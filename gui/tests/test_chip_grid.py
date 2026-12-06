@@ -70,5 +70,110 @@ class TestChipGrid(unittest.TestCase):
             win.deleteLater()
 
 
+class TestTemplateMask(unittest.TestCase):
+    """The template CIF drawn under the grid, loading another mask, and
+    converting an image of a grid to a CIF mask."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_reads_template_like_the_pipeline(self):
+        from contact_placement.cif_export import chip_bounds_from_cif
+        from gui.services.cif_view import read_cif
+        tpl = REPO / 'grid_preperation' / 'BaseGrid.cif'
+        d = read_cif(tpl)
+        self.assertEqual(d.bounds, chip_bounds_from_cif(tpl))
+        self.assertGreater(sum(l.count for l in d.layers.values()), 13000)
+        self.assertEqual(d.layers['L108'].fill, '#60e060')   # CleWin 0f60e060 -> BGR
+
+    def test_tab_draws_layers_and_loads_a_mask(self):
+        tab = ChipGridTab()
+        tab.set_profile(load_profile(REPO / 'config' / 'TS34001.json'))
+        self.assertEqual(set(tab.layer_items), {'L0', 'L108'})
+        tab.layer_checks['L0'].setChecked(False)
+        self.assertFalse(tab.layer_items['L0'].isVisible())
+        self.assertTrue(tab.layer_items['L108'].isVisible())
+        self.assertFalse(tab.use_btn.isEnabled())
+        mask = self._mask_cif()
+        tab.load_mask(mask)
+        self.assertEqual(set(tab.layer_items), {'L7'})
+        self.assertTrue(tab.use_btn.isEnabled())
+        self.assertIn('loaded mask', tab.mask_label.text())
+        tab.load_mask(None)
+        self.assertIn('L0', tab.layer_items)
+
+    def _mask_cif(self) -> Path:
+        """A synthetic grid image (bright squares on dark) converted to CIF."""
+        import cv2
+        import numpy as np
+        from gui.grid_mask_dialog import GridImageToMaskDialog
+        img = np.full((300, 400), 30, np.uint8)
+        for y in range(50, 300, 100):
+            for x in range(50, 400, 100):
+                img[y - 10:y + 10, x - 10:x + 10] = 220
+        path = self.tmp / 'grid.png'
+        cv2.imwrite(str(path), img)
+        dlg = GridImageToMaskDialog(None, (-2000.0, -1500.0, 2000.0, 1500.0), None, path)
+        self.assertEqual(len(dlg.polys), 12)
+        self.assertAlmostEqual(dlg.scale.value(), 10.0)   # fit to chip width: 4000 um / 400 px
+        dlg.layer.setValue(7)
+        out = self.tmp / 'grid_mask.cif'
+        self.assertEqual(dlg.save_to(out), 12)
+        dlg.invert.setChecked(True)
+        dlg.update_preview()
+        self.assertEqual(len(dlg.polys), 1)               # inverted: one background region
+        return out
+
+    def test_mask_cif_geometry(self):
+        from contact_placement.cif_export import chip_bounds_from_cif
+        from gui.services.cif_view import read_cif
+        out = self._mask_cif()
+        # squares at px 40..60 (centre 200, 150) -> um (x - 200) * 10, -(y - 150) * 10
+        # outlines run through boundary pixel centres: within one pixel (10 um) of the edges
+        for got, want in zip(chip_bounds_from_cif(out), (-1600.0, -1100.0, 1600.0, 1100.0)):
+            self.assertLessEqual(abs(got - want), 10.0)
+        d = read_cif(out)
+        self.assertEqual(len(d.layers['L7'].polygons), 12)
+
+    def test_use_as_profile_template(self):
+        import json
+        import shutil
+        from contact_placement.cif_export import chip_bounds_from_cif
+        from gui.app import MainWindow
+        prof = {}
+        for key, sub in (('flake_detection', 'flake_detection'), ('grid_preperation', 'grid_preperation'),
+                         ('contact_placement', 'contact_placement')):
+            dst = self.tmp / f'{key}.json'
+            shutil.copyfile(REPO / sub / 'config' / 'TS34001.json', dst)
+            prof[f'{key}_config_path'] = str(dst)
+        prof['input_folder'] = 'flakes/TS34001'
+        prof_path = self.tmp / 'profile.json'
+        prof_path.write_text(json.dumps(prof))
+        mask = self._mask_cif()
+        win = MainWindow(REPO / 'config' / 'TS34001.json')
+        try:
+            # switch the window to the temp copy (the Run tab lists only config/*.json)
+            profile = load_profile(prof_path)
+            win.config_tab.set_profile(profile)
+            win.chip_tab.set_profile(profile)
+            grid_file = self.tmp / 'grid_preperation.json'
+            self.assertEqual(win.config_tab.forms['grid'].path.resolve(), grid_file.resolve())
+            before = grid_file.read_text()
+            self.assertTrue(win.use_template(mask, confirm=False))
+            saved = json.loads(grid_file.read_text())
+            self.assertEqual(Path(saved['template_cif_path']), mask.resolve())
+            # merge-save: only that line changed
+            diff = [a for a, b in zip(before.splitlines(), grid_file.read_text().splitlines()) if a != b]
+            self.assertEqual(len(diff), 1)
+            self.assertEqual(win.chip_tab.bounds, chip_bounds_from_cif(mask))
+            self.assertIsNone(win.chip_tab.mask_path)
+        finally:
+            win.deleteLater()
+
+
 if __name__ == '__main__':
     unittest.main()

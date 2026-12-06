@@ -123,15 +123,7 @@ def _build_target_color_mask(image_bgr: np.ndarray, config: DetectionConfig) -> 
     Build a mask of pixels matching the desired flake color (e.g. orange).
     Used for color_fraction scoring (Stage 4). Not used for contour detection.
     """
-    if config.color_mode == 'rgb':
-        r = config.rgb_range
-        lower = np.array([r.b_min, r.g_min, r.r_min], dtype=np.uint8)
-        upper = np.array([r.b_max, r.g_max, r.r_max], dtype=np.uint8)
-        return cv2.inRange(image_bgr, lower, upper)
-
-    image_hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
-    lower, upper = config.hsv_range.to_opencv_bounds()
-    return cv2.inRange(image_hsv, lower, upper)
+    return config.target_range().in_range(image_bgr)
 
 
 # --------------------------------------------------------------------------- #
@@ -142,20 +134,14 @@ def _build_candidate_mask(image_bgr: np.ndarray, config: DetectionConfig) -> np.
     """
     Build a mask of all non-substrate, non-marker pixels (opening only — no closing).
 
-    Pixels matching the substrate HSV range OR the marker RGB range are treated
-    as background. The remainder are flake candidates.
+    Pixels matching the substrate colour range OR the marker colour range
+    (each in RGB or HSV, per its *_color_mode) are treated as background.
+    The remainder are flake candidates.
     """
-    image_hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
-    lower, upper = config.substrate_hsv_range.to_opencv_bounds()
-    exclude = cv2.inRange(image_hsv, lower, upper)
+    exclude = config.substrate_range().in_range(image_bgr)
     if config.marker_removal_enabled:
         # Pink dots
-        m = config.marker_rgb_range
-        pink_mask = cv2.inRange(
-            image_bgr,
-            np.array([m.b_min, m.g_min, m.r_min], dtype=np.uint8),
-            np.array([m.b_max, m.g_max, m.r_max], dtype=np.uint8),
-        )
+        pink_mask = config.marker_range().in_range(image_bgr)
         # White crosshair arms — all channels bright
         t = config.marker_bright_threshold
         bright_mask = cv2.inRange(
