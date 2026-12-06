@@ -1,0 +1,100 @@
+"""Device preview: the pipeline's own Hall / Ring placement on one flake, live from the Contacts form."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+os.environ.setdefault('FLAKEFORGE_GUI_HISTORY', str(Path(tempfile.gettempdir()) / 'flakeforge_test_history.jsonl'))
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+from shapely.geometry import GeometryCollection  # noqa: E402
+
+from contact_placement.config import ContactPlacementConfig  # noqa: E402
+from contact_placement.diagnostics import collect_failures, note  # noqa: E402
+from contact_placement.hall import place_hall  # noqa: E402
+from gui.services.device_preview import preview, rectangle_flake  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+CFG = REPO / 'contact_placement' / 'config' / 'TS34001.json'
+
+
+class TestDiagnostics(unittest.TestCase):
+    def test_note_is_a_no_op_outside_collect(self):
+        note('ignored')  # must not raise or leak into a later collection
+        with collect_failures() as reasons:
+            note('kept')
+        self.assertEqual(reasons, ['kept'])
+
+    def test_pipeline_result_unchanged_by_collecting(self):
+        cfg = ContactPlacementConfig.load(CFG)
+        verts = rectangle_flake(14, 6, 20)
+        plain = place_hall(verts, cfg.hall, GeometryCollection())
+        with collect_failures():
+            collected = place_hall(verts, cfg.hall, GeometryCollection())
+        self.assertEqual(plain.cut_mask.wkt, collected.cut_mask.wkt)
+        self.assertEqual([p.pad.wkt for p in plain.external], [p.pad.wkt for p in collected.external])
+
+
+class TestPreviewService(unittest.TestCase):
+    def setUp(self):
+        self.cfg = ContactPlacementConfig.load(CFG)
+
+    def test_both_devices_place_on_a_typical_flake(self):
+        for mode, n_internal, n_pads in (('hall', 8, 8), ('ring', 4, 4)):
+            for angle in (0, 35):
+                p = preview(self.cfg, mode, rectangle_flake(14, 6, angle))
+                self.assertTrue(p.ok, (mode, angle, p.reasons))
+                self.assertEqual(len(p.layers['internal']), n_internal)
+                self.assertFalse(p.layers['cut'][0].is_empty)
+                self.assertGreaterEqual(len(p.layers['external']), 2 * n_pads)
+
+    def test_failures_name_the_field(self):
+        self.cfg.hall.voltage_width = 2.5
+        p = preview(self.cfg, 'hall', rectangle_flake(14, 6))
+        self.assertFalse(p.ok)
+        self.assertIn('voltage_width', p.reasons[0])
+        p = preview(self.cfg, 'ring', rectangle_flake(6, 3))
+        self.assertFalse(p.ok)
+        self.assertIn('current_min_length_in_blocking_rect', p.reasons[0])
+        self.assertEqual(len(p.reasons), 1)   # the per-ring-size repeats are merged
+
+    def test_size_gate_is_reported(self):
+        p = preview(self.cfg, 'hall', rectangle_flake(6, 3))
+        self.assertTrue(any('size gate' in n for n in p.notes))
+
+
+class TestPreviewInConfigTab(unittest.TestCase):
+    def test_follows_form_edits(self):
+        from gui.app import MainWindow
+        win = MainWindow(REPO / 'config' / 'TS34001.json')
+        try:
+            dp = win.config_tab.device_preview
+            self.assertTrue(dp.wait_idle())
+            self.assertTrue(dp.result.ok)
+            self.assertEqual(dp.result.mode, 'hall')
+            form = win.config_tab.forms['contacts']
+            self.assertFalse(form.rows['hall.voltage_width'].spec.meta.get('advanced'))
+            form.rows['hall.voltage_width'].editor.set_value(2.5)
+            self.assertTrue(dp.wait_idle())
+            self.assertFalse(dp.result.ok)
+            self.assertIn('voltage_width', dp.status.text())
+            form.revert()
+            self.assertTrue(dp.wait_idle())
+            self.assertTrue(dp.result.ok)
+            dp.mode_combo.setCurrentIndex(1)
+            self.assertTrue(dp.wait_idle())
+            self.assertEqual(dp.result.mode, 'ring')
+            self.assertTrue(dp.result.ok)
+        finally:
+            win.deleteLater()
+
+
+if __name__ == '__main__':
+    unittest.main()

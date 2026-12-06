@@ -17,7 +17,7 @@ https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=dri
 - [What it produces](#what-it-produces)
 - [Setup](#setup)
 - [Using the GUI](#using-the-gui)
-  - [Run](#run) · [Configuration](#configuration-tab) · [Detection test](#detection-test) · [Results](#results) · [History](#history) · [Chip & Grid](#chip--grid)
+  - [Run](#run) · [Configuration](#configuration-tab) · [Device preview](#device-preview) · [Detection test](#detection-test) · [Results](#results) · [History](#history) · [Chip & Grid](#chip--grid)
 - [Configuration](#configuration)
   - [Top-level pipeline config](#configpipeline_configjson-top-level)
   - [`flake_detection`'s config](#flake_detections-config-eg-flake_detectionconfigorange_flakes_tunedjson)
@@ -177,7 +177,8 @@ One form per stage, generated from the config classes, so a new config field
 appears without any GUI change. Hovering a field shows its description, unit
 and default. Values that differ from the default are highlighted and have a
 reset button, and unsaved edits are marked with •. Fields that only matter
-when tuning are hidden until you tick **Show advanced**; the placement search
+when tuning are hidden until you tick **Show advanced** (every Hall bar and Ring
+field is always shown); the placement search
 settings are among them, and are greyed out unless `strategy` is `search`.
 Colour ranges are edited in the common HSV scale (H 0–360, S/V 0–100) and
 have **Pick from image…**, which sets the range from a rectangle you drag
@@ -187,6 +188,27 @@ over a sample image.
 file, keeping its `_comment` keys, order and layout. **Save as new profile…**
 copies the profile's four config files under a new name. If a stage config is
 shared by several profiles, the form says so.
+
+### Device preview
+
+![Device preview beside the Contacts form](docs/images/gui_device_preview.png)
+
+The Contacts form has a preview beside it of the Hall bar or Ring the
+pipeline would place, using the values in the form (saved or not). It is
+redrawn a moment after every change, so you can see what each Hall bar and
+Ring setting does. The flake is a test rectangle you size and rotate, or a
+real flake from a run (**Flakes from a run…** reads
+`<output>/cif_export_results/flakes/<image>.json`). The device is placed
+alone on an empty chip, using the same `place_hall` / `place_ring` code as
+the pipeline. Layers use CleWin's colours and can be hidden one by one;
+**Device** zooms to the flake and its contacts, **Pads** to the bond pads.
+
+If the device doesn't fit, the preview says why and names the settings
+involved. It also warns when the flake is below the Hall size gate
+(`min_flake_length_for_hall` / `min_flake_width_for_hall`), where the
+pipeline would not try a Hall bar at all:
+
+![Device preview when the Hall bar does not fit](docs/images/gui_device_preview_fail.png)
 
 ### Detection test
 

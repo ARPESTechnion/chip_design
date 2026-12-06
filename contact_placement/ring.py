@@ -68,6 +68,7 @@ from shapely.ops import unary_union
 
 from .config import RingConfig
 from .contacts import ContactConnection, PlacedContact, place_external_contacts
+from .diagnostics import note
 from .geometry import ChipBounds, Point, RotatedRect, blocking_rectangle, collides, within_bounds
 
 
@@ -243,6 +244,7 @@ def _try_ring(
 ) -> RingResult | None:
     inner_square = _square(blocking, inner_ring)
     if not flake_polygon.contains(_rect_polygon(inner_square)):
+        note(f'Ring: the inner ring square ({inner_ring:g} um) is not inside the flake')
         return None  # "If the inner ring is not inside the flakes contour drop"
 
     mask_half = inner_ring / 2
@@ -250,6 +252,10 @@ def _try_ring(
     available = half_l - mask_half
     grown = _grow_contacts(config, available)
     if grown is None:
+        note(f'Ring: contacts do not fit along the flake: {available:.2f} um available per side, but '
+             'voltage_min_distance_from_mask + voltage_min_width_in_blocking_rect + '
+             'current_min_distance_from_voltage + current_min_length_in_blocking_rect = '
+             f'{config.voltage_min_distance_from_mask + config.voltage_min_width_in_blocking_rect + config.current_min_distance_from_voltage + config.current_min_length_in_blocking_rect:.2f} um')
         return None
     v_dist, v_len, c_dist, c_len = grown
 
@@ -325,8 +331,10 @@ def _try_ring(
 
     internal_abs = [ShapelyPolygon([blocking.to_absolute(x, y) for x, y in pts]) for pts in internal_local]
     if collides(cut_mask, occupied) or any(collides(s, occupied) for s in internal_abs):
+        note('Ring: cut mask or contacts overlap something already placed')
         return None
     if not within_bounds(cut_mask, chip_bounds) or any(not within_bounds(s, chip_bounds) for s in internal_abs):
+        note('Ring: too close to the chip edge (chip_border_margin_um)')
         return None  # flake too close to the chip edge for even the inner ring geometry to fit
 
     external = place_external_contacts(
@@ -361,11 +369,14 @@ def _try_ring(
         radial_level=radial_level,
     )
     if external is None:
+        note('Ring: no room for the external pads and straight arms within work_area '
+             '(min_pad_spacing, external_pad_width/height)')
         return _EXTERNAL_FAILED if report_external_failure else None
 
     arrows = _build_arrows(external, config)
     # Arrows are real L040 metal too: same overlap / chip-edge rules as pads and arms.
     if any(collides(a, occupied) or not within_bounds(a, chip_bounds) for a in arrows):
+        note('Ring: the arrows (arrow_base/arrow_height) overlap other geometry or leave the chip')
         return _EXTERNAL_FAILED if report_external_failure else None
 
     return RingResult(cut_mask=cut_mask, internal_contacts=internal_abs, external=external, arrows=arrows,

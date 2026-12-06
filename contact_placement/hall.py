@@ -29,6 +29,7 @@ from shapely.ops import unary_union
 
 from .config import HallConfig
 from .contacts import ContactConnection, PlacedContact, place_external_contacts
+from .diagnostics import note
 from .geometry import (
     ChipBounds, Point, RotatedRect, collides, largest_inscribed_rectangle, mitered_strip, within_bounds,
 )
@@ -59,6 +60,8 @@ def place_hall(
     check fails."""
     new_flake = largest_inscribed_rectangle(flake_vertices_um).with_long_axis_as('y')
     if new_flake.height < config.min_length_to_width_ratio * new_flake.width:
+        note(f'Hall: flake rectangle {new_flake.width:.2f} x {new_flake.height:.2f} um is not at least '
+             f'min_length_to_width_ratio ({config.min_length_to_width_ratio:g}) times longer than wide')
         return None  # "length must be at least 2x width, else give up contour for hall"
 
     inner = RotatedRect(
@@ -72,6 +75,8 @@ def place_hall(
         height=new_flake.height + config.contacts_area_margin,
     )
     if inner.width <= 0 or inner.height <= 0:
+        note('Hall: no inner rectangle left: the flake is narrower than inner_rect_width_margin or '
+        'shorter than inner_rect_length_margin')
         return None
 
     internal_local: list[list[Point]] = []
@@ -128,6 +133,8 @@ def place_hall(
     # for that distance to be >= min_voltage_distance.
     gap = taps_y[1] - taps_y[0]
     if gap < config.voltage_width + config.min_voltage_distance:
+        note(f'Hall: voltage taps too close: their spacing ({gap:.2f} um, a quarter of the inner length) '
+            f'is less than voltage_width + min_voltage_distance ({config.voltage_width + config.min_voltage_distance:.2f} um)')
         return None
 
     for sign in (1.0, -1.0):
@@ -195,6 +202,8 @@ def place_hall(
     voltage_abs = internal_abs[2:]
     for side in (voltage_abs[:3], voltage_abs[3:]):
         if any(a.distance(b) < config.min_voltage_distance - 1e-9 for a, b in zip(side, side[1:])):
+            note('Hall: the tapered/bent voltage taps come closer than min_voltage_distance '
+                 '(voltage_taper_factor / voltage_side_bend_angle_deg too large for this flake)')
             return None
 
     # --- Cut mask: NOT one frame-shaped region -- a collection of separate,
@@ -248,8 +257,10 @@ def place_hall(
     cut_region = GeometryCollection(mask_pieces)
 
     if collides(cut_region, occupied) or any(collides(s, occupied) for s in internal_abs):
+        note('Hall: cut mask or contacts overlap something already placed')
         return None
     if not within_bounds(cut_region, chip_bounds) or any(not within_bounds(s, chip_bounds) for s in internal_abs):
+        note('Hall: too close to the chip edge (chip_border_margin_um)')
         return None  # flake too close to the chip edge for even the inner geometry to fit
 
     # Deliberately NOT including cut_region here: an arm legitimately passes
@@ -288,6 +299,8 @@ def place_hall(
         other_pads=other_pads,
     )
     if external is None:
+        note('Hall: no room for the external pads and straight arms within work_area '
+             '(min_pad_spacing, external_pad_width/height)')
         return None
 
     return HallResult(cut_mask=cut_region, internal_contacts=internal_abs, external=external)

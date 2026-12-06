@@ -16,7 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QScrollArea, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSplitter, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
 from config_io import merge_save
@@ -25,6 +25,7 @@ from .services.config_schema import (
     STAGES, FieldSpec, fields_for, get_value, set_value, stage_class, to_json_value,
 )
 from .services.profiles import CONFIG_DIR, REPO, Profile, list_profiles, load_profile
+from .device_preview import DevicePreview
 from .widgets import make_editor
 
 CHANGED_STYLE = 'background: #f9eeda; border-radius: 3px; padding: 1px 3px'
@@ -289,11 +290,22 @@ class ConfigTab(QWidget):
 
         self.stage_tabs = QTabWidget()
         self.forms: dict[str, StageForm] = {}
+        self.device_preview: DevicePreview | None = None
         for stage, (_, _, label) in STAGES.items():
             form = StageForm(stage, self.help_view)
             form.dirty_changed.connect(lambda d, s=stage: self._mark_tab(s, d))
             self.forms[stage] = form
-            self.stage_tabs.addTab(form, label)
+            page = form
+            if stage == 'contacts':
+                # the Hall / Ring the current values produce, beside the form
+                self.device_preview = DevicePreview()
+                page = QSplitter(Qt.Orientation.Horizontal)
+                page.addWidget(form)
+                page.addWidget(self.device_preview)
+                page.setSizes([560, 760])
+                form.edited.connect(self._update_device_preview)
+                form.dirty_changed.connect(self._update_device_preview)
+            self.stage_tabs.addTab(page, label)
         v.addWidget(self.stage_tabs, 1)
         v.addWidget(self.help_view)
 
@@ -342,7 +354,13 @@ class ConfigTab(QWidget):
             except Exception as e:  # noqa: BLE001
                 form.file_label.setText(f"<span style='color:#c62828'>Cannot load "
                                         f"{profile.stage_configs[stage]}: {e}</span>")
+        self._update_device_preview(first=True)
         self._apply_filter()
+
+    def _update_device_preview(self, *_, first: bool = False) -> None:
+        form = self.forms['contacts']
+        if self.device_preview is not None and form.loaded is not None:
+            self.device_preview.set_config(form.current_config(), first=first)
 
     def save(self) -> bool:
         saved = []

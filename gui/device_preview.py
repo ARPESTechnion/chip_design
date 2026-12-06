@@ -1,0 +1,346 @@
+"""
+Device preview: the Hall bar or Ring the pipeline would place on one flake,
+drawn in CleWin layer colours, redrawn a moment after every change to the
+Contacts form (unsaved values included). Sits beside the Contacts form in
+the Configuration tab.
+
+Flake: a test rectangle (length / width / rotation) or a real flake from a
+run's cif_export_results/flakes/<image>.json. The device is placed alone on
+an empty chip, so only the flake itself and the settings decide the result.
+"""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
+    QPushButton, QVBoxLayout, QWidget,
+)
+
+from .services.device_preview import LAYERS, Preview, RunFlake, flakes_from_file, preview, rectangle_flake
+
+DEBOUNCE_MS = 250
+FILL_ALPHA = {'flake': 90, 'cut': 110, 'internal': 170, 'external': 150}
+
+
+def _polygons(geom):
+    if geom is None or geom.is_empty:
+        return
+    if geom.geom_type == 'Polygon':
+        yield geom
+    elif hasattr(geom, 'geoms'):
+        for g in geom.geoms:
+            yield from _polygons(g)
+
+
+def geom_path(geom) -> QPainterPath:
+    """Shapely (Multi)Polygon -> QPainterPath, holes included, y flipped
+    (scene y points down, chip y points up)."""
+    path = QPainterPath()
+    path.setFillRule(Qt.FillRule.OddEvenFill)
+    for poly in _polygons(geom):
+        for ring in (poly.exterior, *poly.interiors):
+            pts = [QPointF(x, -y) for x, y in ring.coords]
+            if pts:
+                path.moveTo(pts[0])
+                for p in pts[1:]:
+                    path.lineTo(p)
+                path.closeSubpath()
+    return path
+
+
+class _Signals(QObject):
+    done = Signal(int, object, str)   # token, Preview | None, error
+
+
+class _Job(QRunnable):
+    def __init__(self, token, cfg, mode, verts, signals):
+        super().__init__()
+        self.token, self.cfg, self.mode, self.verts, self.signals = token, cfg, mode, verts, signals
+
+    def run(self) -> None:
+        try:
+            res, err = preview(self.cfg, self.mode, self.verts), ''
+        except Exception as e:  # noqa: BLE001 -- show it, never kill the GUI
+            res, err = None, f'{type(e).__name__}: {e}'
+        try:
+            self.signals.done.emit(self.token, res, err)
+        except RuntimeError:
+            pass
+
+
+class _View(QGraphicsView):
+    hovered = Signal(float, float)
+
+    def __init__(self):
+        super().__init__()
+        self.setScene(QGraphicsScene(self))
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setMouseTracking(True)
+        self.setBackgroundBrush(QColor('#ffffff'))
+
+    def wheelEvent(self, e) -> None:
+        f = 1.25 if e.angleDelta().y() > 0 else 0.8
+        self.scale(f, f)
+
+    def mouseMoveEvent(self, e) -> None:
+        super().mouseMoveEvent(e)
+        p = self.mapToScene(e.position().toPoint())
+        self.hovered.emit(p.x(), -p.y())
+
+
+class DevicePreview(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.cfg = None
+        self.result: Preview | None = None
+        self.run_flakes: list[RunFlake] = []
+        self._token = 0
+        self._running = False
+        self._pending = False
+        self._zoom_pending = True
+        self._signals = _Signals(self)
+        self._signals.done.connect(self._on_done)
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(1)
+        self._timer = QTimer(self, singleShot=True, interval=DEBOUNCE_MS)
+        self._timer.timeout.connect(self.run_now)
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        title = QLabel('<b>Device preview</b> — what the pipeline places on this flake with the values on the left')
+        title.setWordWrap(True)
+        v.addWidget(title)
+
+        row1 = QHBoxLayout()
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem('Hall bar', 'hall')
+        self.mode_combo.addItem('Ring', 'ring')
+        row1.addWidget(QLabel('Device'))
+        row1.addWidget(self.mode_combo)
+        row1.addSpacing(12)
+        row1.addWidget(QLabel('Flake'))
+        self.flake_combo = QComboBox()
+        self.flake_combo.addItem('Test rectangle', None)
+        self.flake_combo.setMinimumWidth(170)
+        row1.addWidget(self.flake_combo, 1)
+        load = QPushButton('Flakes from a run…')
+        load.setToolTip('Load the flakes of one image from a run: <output>/cif_export_results/flakes/<image>.json')
+        load.clicked.connect(self._load_run_flakes)
+        row1.addWidget(load)
+        v.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        self.length = self._spin(row2, 'Length', 14.0, 0.5, 500.0, ' µm')
+        self.width = self._spin(row2, 'Width', 6.0, 0.2, 500.0, ' µm')
+        self.angle = self._spin(row2, 'Rotation', 0.0, -180.0, 180.0, '°', step=5.0)
+        row2.addStretch(1)
+        v.addLayout(row2)
+
+        row3 = QHBoxLayout()
+        row3.addWidget(QLabel('Zoom'))
+        self.zoom_device = QPushButton('Device')
+        self.zoom_device.setToolTip('Fit the flake, contacts and cut mask')
+        self.zoom_device.clicked.connect(lambda: self.zoom('device'))
+        self.zoom_pads = QPushButton('Pads')
+        self.zoom_pads.setToolTip('Fit everything, including the bond pads')
+        self.zoom_pads.clicked.connect(lambda: self.zoom('all'))
+        row3.addWidget(self.zoom_device)
+        row3.addWidget(self.zoom_pads)
+        row3.addSpacing(12)
+        self.layer_checks: dict[str, QCheckBox] = {}
+        for key, (label, color) in LAYERS.items():
+            cb = QCheckBox(label)
+            cb.setChecked(True)
+            cb.setStyleSheet(f'QCheckBox {{ color: {color}; font-weight: bold }}')
+            cb.toggled.connect(self._draw)
+            self.layer_checks[key] = cb
+            row3.addWidget(cb)
+        row3.addStretch(1)
+        v.addLayout(row3)
+
+        self.view = _View()
+        self.view.hovered.connect(self._on_hover)
+        v.addWidget(self.view, 1)
+        self.status = QLabel('Load a profile to see a preview.')
+        self.status.setWordWrap(True)
+        self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        v.addWidget(self.status)
+        self.hover_label = QLabel(' ')
+        self.hover_label.setStyleSheet('color: #666')
+        v.addWidget(self.hover_label)
+
+        self.mode_combo.currentIndexChanged.connect(self._on_shape_change)
+        self.flake_combo.currentIndexChanged.connect(self._on_flake_change)
+        for w in (self.length, self.width, self.angle):
+            w.valueChanged.connect(self._on_shape_change)
+
+    def _spin(self, layout, label, value, lo, hi, suffix, step=0.5) -> QDoubleSpinBox:
+        layout.addWidget(QLabel(label))
+        s = QDoubleSpinBox()
+        s.setRange(lo, hi)
+        s.setDecimals(2)
+        s.setSingleStep(step)
+        s.setValue(value)
+        s.setSuffix(suffix)
+        s.setKeyboardTracking(False)
+        layout.addWidget(s)
+        return s
+
+    # ---------------------------------------------------------------- inputs --
+
+    def set_config(self, cfg, first: bool = False) -> None:
+        """The Contacts form's current values (a ContactPlacementConfig)."""
+        if cfg is None:
+            return
+        if first or self.cfg is None:
+            # a flake just above the Hall size gate (the design doc's default)
+            for w in (self.length, self.width):
+                w.blockSignals(True)
+            self.length.setValue(round(cfg.min_flake_length_for_hall + 5, 1))
+            self.width.setValue(round(cfg.min_flake_width_for_hall + 2, 1))
+            for w in (self.length, self.width):
+                w.blockSignals(False)
+            self._zoom_pending = True
+        self.cfg = copy.deepcopy(cfg)
+        self.schedule()
+
+    def _load_run_flakes(self) -> None:
+        start = str(Path.cwd())
+        p, _ = QFileDialog.getOpenFileName(self, "An image's flakes from a run (cif_export_results/flakes)",
+                                           start, 'Flake files (*.json)')
+        if p:
+            self.load_run_flakes(Path(p))
+
+    def load_run_flakes(self, path: Path) -> int:
+        try:
+            flakes = flakes_from_file(path)
+        except Exception as e:  # noqa: BLE001
+            self.status.setText(f"<span style='color:#c62828'>Cannot read {path.name}: {e}</span>")
+            return 0
+        self.flake_combo.blockSignals(True)
+        while self.flake_combo.count() > 1:
+            self.flake_combo.removeItem(1)
+        self.run_flakes = flakes
+        for i, f in enumerate(flakes):
+            self.flake_combo.addItem(f.label, i)
+        self.flake_combo.blockSignals(False)
+        if flakes:
+            self.flake_combo.setCurrentIndex(1)
+        return len(flakes)
+
+    def _on_flake_change(self) -> None:
+        test = self.flake_combo.currentData() is None
+        for w in (self.length, self.width, self.angle):
+            w.setEnabled(test)
+        self._zoom_pending = True
+        self.schedule()
+
+    def _on_shape_change(self) -> None:
+        self._zoom_pending = True
+        self.schedule()
+
+    def flake_vertices(self):
+        i = self.flake_combo.currentData()
+        if i is None:
+            return rectangle_flake(self.length.value(), self.width.value(), self.angle.value())
+        return self.run_flakes[i].vertices_um
+
+    # -------------------------------------------------------------- compute --
+
+    def schedule(self) -> None:
+        self._timer.start()
+
+    def run_now(self) -> None:
+        if self.cfg is None:
+            return
+        if self._running:
+            self._pending = True
+            return
+        self._running = True
+        self._token += 1
+        self._pool.start(_Job(self._token, copy.deepcopy(self.cfg), self.mode_combo.currentData(),
+                              list(self.flake_vertices()), self._signals))
+
+    def _on_done(self, token: int, res, err: str) -> None:
+        self._running = False
+        if self._pending:
+            self._pending = False
+            self.run_now()
+            return
+        if err:
+            self.status.setText(f"<span style='color:#c62828'>{err}</span>")
+            return
+        self.result = res
+        self._draw()
+        name = 'Hall bar' if res.mode == 'hall' else 'Ring'
+        esc = lambda t: t.replace('&', '&amp;').replace('<', '&lt;')  # noqa: E731
+        if res.ok:
+            head = f"<span style='color:#2e7d32'><b>{name} placed</b></span> ({res.seconds:.2f}s)"
+        else:
+            head = f"<span style='color:#c62828'><b>No {name.lower()} fits this flake</b></span>"
+        lines = [head] + [f"<span style='color:#c62828'>• {esc(r)}</span>" for r in res.reasons[:4]] \
+            + [f"<span style='color:#555'>{esc(n)}</span>" for n in res.notes]
+        self.status.setText('<br>'.join(lines))
+        if self._zoom_pending:
+            self._zoom_pending = False
+            self.zoom('device')
+
+    # ----------------------------------------------------------------- draw --
+
+    def _draw(self) -> None:
+        scene = self.view.scene()
+        scene.clear()
+        res = self.result
+        if res is None:
+            return
+        for key, (label, color) in LAYERS.items():
+            if not self.layer_checks[key].isChecked():
+                continue
+            fill = QColor(color)
+            fill.setAlpha(FILL_ALPHA[key])
+            pen = QPen(QColor(color), 0)
+            for g in res.layers.get(key, []):
+                item = scene.addPath(geom_path(g), pen, QBrush(fill))
+                item.setToolTip(label)
+        rect = scene.itemsBoundingRect()
+        scene.setSceneRect(rect.adjusted(-rect.width() * 0.1 - 1, -rect.height() * 0.1 - 1,
+                                         rect.width() * 0.1 + 1, rect.height() * 0.1 + 1))
+
+    def _bounds(self, which: str) -> QRectF | None:
+        res = self.result
+        if res is None:
+            return None
+        keys = ('flake', 'cut', 'internal') if which == 'device' else tuple(LAYERS)
+        geoms = [g for k in keys for g in res.layers.get(k, []) if not g.is_empty]
+        if not geoms:
+            return None
+        xs0, ys0, xs1, ys1 = zip(*(g.bounds for g in geoms))
+        x0, y0, x1, y1 = min(xs0), min(ys0), max(xs1), max(ys1)
+        pad = max(x1 - x0, y1 - y0) * 0.08
+        return QRectF(x0 - pad, -y1 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad)
+
+    def zoom(self, which: str) -> None:
+        r = self._bounds(which)
+        if r is not None:
+            self.view.fitInView(r, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def _on_hover(self, x: float, y: float) -> None:
+        self.hover_label.setText(f'x = {x:.2f} µm, y = {y:.2f} µm')
+
+    def wait_idle(self, timeout_ms: int = 30_000) -> bool:
+        """For tests: let the debounce fire and the worker finish."""
+        from PySide6.QtCore import QCoreApplication, QElapsedTimer
+        t = QElapsedTimer()
+        t.start()
+        while (self._timer.isActive() or self._running or self._pending) and t.elapsed() < timeout_ms:
+            QCoreApplication.processEvents()
+            self._pool.waitForDone(20)
+        QCoreApplication.processEvents()
+        return not (self._timer.isActive() or self._running or self._pending)
