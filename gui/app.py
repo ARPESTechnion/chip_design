@@ -43,9 +43,10 @@ class MainWindow(QMainWindow):
         self.configs = StageConfigs(self)
         pages = self.configs.pages
         self.detect_tab = DetectTestTab(form=self.configs.forms['detection'])
-        pages['detection'].set_tool(self.detect_tab, (470, 1030))
+        pages['detection'].set_tool(self.detect_tab, (640, 860))
         self.chip_tab = ChipGridTab()
-        pages['grid'].set_tool(self.chip_tab, (470, 1030))
+        self.chip_tab.set_compact(True)    # small beside the form; ⤢ Enlarge opens it in its own window
+        pages['grid'].set_tool(self.chip_tab, (900, 500))
         for stage, page in pages.items():
             self.tabs.addTab(page, page.label)
             page.dirty_changed.connect(lambda d, s=stage: self._mark_tab(s, d))

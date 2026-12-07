@@ -219,6 +219,15 @@ class DetectionConfig:
     hsv_range: HSVRange = field(default_factory=HSVRange)
     """Active when color_mode='hsv'. Defines the desired flake color."""
 
+    extra_rgb_ranges: list[RGBRange] = field(default_factory=list)
+    """More flake colours, used together with rgb_range when color_mode='rgb':
+    a pixel matches if it is inside ANY of the ranges (e.g. flakes of two
+    thicknesses with different colours). Empty = rgb_range only."""
+
+    extra_hsv_ranges: list[HSVRange] = field(default_factory=list)
+    """More flake colours, used together with hsv_range when color_mode='hsv':
+    a pixel matches if it is inside ANY of the ranges. Empty = hsv_range only."""
+
     min_color_fraction: float = 0.3
     """
     Hard minimum: the fraction of a candidate flake's pixels that must match
@@ -485,11 +494,20 @@ class DetectionConfig:
             data['marker_rgb_range'] = RGBRange(**_clean(data.pop('marker_rgb_range')))
         if 'marker_hsv_range' in data:
             data['marker_hsv_range'] = HSVRange(**_clean(data.pop('marker_hsv_range')))
+        if 'extra_rgb_ranges' in data:
+            data['extra_rgb_ranges'] = [RGBRange(**_clean(d)) for d in data.pop('extra_rgb_ranges') or []]
+        if 'extra_hsv_ranges' in data:
+            data['extra_hsv_ranges'] = [HSVRange(**_clean(d)) for d in data.pop('extra_hsv_ranges') or []]
         return cls(**data)
 
     # Active range of each colour, by its *_color_mode
     def target_range(self) -> RGBRange | HSVRange:
         return self.rgb_range if self.color_mode == 'rgb' else self.hsv_range
+
+    def target_ranges(self) -> list[RGBRange | HSVRange]:
+        """The main target range plus the extra ones of the active mode."""
+        extra = self.extra_rgb_ranges if self.color_mode == 'rgb' else self.extra_hsv_ranges
+        return [self.target_range(), *extra]
 
     def substrate_range(self) -> RGBRange | HSVRange:
         return self.substrate_rgb_range if self.substrate_color_mode == 'rgb' else self.substrate_hsv_range

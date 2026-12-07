@@ -96,6 +96,40 @@ class TestStageForms(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_extra_colour_ranges(self):
+        from flake_detection.config import DetectionConfig, HSVRange
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            dst = tmp / 'd.json'
+            shutil.copyfile(REPO / 'flake_detection' / 'config' / 'TS34001.json', dst)
+            form = StageForm('detection', QTextBrowser())
+            form.load(dst)
+            ed = form.rows['extra_hsv_ranges'].editor
+            self.assertEqual(ed.value(), [])
+            # greyed out unless color_mode is the matching one
+            mode = form.rows['color_mode'].editor
+            original = mode.value()
+            mode.set_value('rgb')
+            self.assertFalse(form.rows['extra_hsv_ranges'].container.isEnabled())
+            self.assertTrue(form.rows['extra_rgb_ranges'].container.isEnabled())
+            mode.set_value('hsv')
+            self.assertTrue(form.rows['extra_hsv_ranges'].container.isEnabled())
+            self.assertFalse(form.rows['extra_rgb_ranges'].container.isEnabled())
+            mode.set_value(original)
+            ed.add_range(HSVRange(100, 140, 50, 100, 50, 100))
+            ed.add_range(HSVRange(10, 20, 30, 40, 50, 60))
+            self.assertEqual(set(form.changes()), {'extra_hsv_ranges'})
+            self.assertEqual(len(form.changes()['extra_hsv_ranges']), 2)
+            ed._remove(ed.items[1][0])                      # the ✕ button
+            ed.items[0][1].boxes['h_max'].setValue(150)     # edit a range in the list
+            self.assertEqual(form.save(), 1)
+            self.assertEqual(DetectionConfig.load(dst).extra_hsv_ranges, [HSVRange(100, 150, 50, 100, 50, 100)])
+            self.assertEqual(form.changes(), {})
+            form.load(dst)
+            self.assertEqual(len(form.rows['extra_hsv_ranges'].editor.items), 1)
+        finally:
+            shutil.rmtree(tmp)
+
 
 class TestImportExport(unittest.TestCase):
     """Import / export of stage configs and whole profiles; files only in a temp dir."""
@@ -185,6 +219,19 @@ class TestStageTabs(unittest.TestCase):
             pages['grid'].revert_btn.click()
             self.assertEqual(win.tabs.tabText(2), 'Grid preparation')
             self.assertEqual(win._unsaved(), [])
+            # the chip view is compact beside the form; Enlarge moves it to its own window and back
+            chip = win.chip_tab
+            self.assertTrue(chip.compact)
+            chip.toggle_enlarged()
+            self.assertTrue(chip.enlarged)
+            self.assertIsNot(chip.window(), win)
+            self.assertFalse(chip.compact)
+            self.assertIsNot(pages['grid'].split.widget(1), chip)
+            chip.toggle_enlarged()
+            self.assertFalse(chip.enlarged)
+            self.assertIs(pages['grid'].split.widget(1), chip)
+            self.assertIs(chip.window(), win)
+            self.assertTrue(chip.compact)
         finally:
             win.deleteLater()
 

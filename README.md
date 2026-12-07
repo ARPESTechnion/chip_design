@@ -192,7 +192,9 @@ bar and Ring field is always shown); the placement search settings are among
 them, and are greyed out unless `strategy` is `search`. Each colour range
 (target flake colour, substrate, markers) has a mode field, `rgb` or `hsv`,
 and the range the mode does not use is greyed out. HSV ranges use the common
-scale (H 0–360, S/V 0–100).
+scale (H 0–360, S/V 0–100). The flake colour can have several ranges:
+**+ Add range…** under the main one picks another colour from an image and
+adds it (✕ removes one); a pixel matches if it is inside any of them.
 
 An edited value is marked with •, and so is the tab's name until you save.
 **Save** writes only the values you edited into the existing JSON file,
@@ -232,9 +234,15 @@ image) step through the input folder; **Browse…** tests any other image.
 
 ### Grid preparation tab
 
-![Grid preparation tab, the chip view zoomed in on the top-left corner of the chip](docs/images/gui_grid_preparation.png)
+![Grid preparation tab: the grid-prep form with the small chip view beside it](docs/images/gui_grid_preparation.png)
 
-Beside the grid-prep form is the **chip & grid view**: the marker grid that
+Beside the grid-prep form is a small **chip & grid view** (details below it).
+**⤢ Enlarge** opens it in its own resizable window, with the details beside
+it; close that window (or **Back to the tab**) to bring it back.
+
+![The chip & grid view in its own window](docs/images/gui_chip_grid_window.png)
+
+The view shows the marker grid that
 calibration and placement assume, drawn from the profile's configs. It shows
 the 25 × 25 grid IDs at `grid_pitch_um`, column/row A at
 `placement_x_offset_um` / `placement_y_offset_um`, the chip edges read from
@@ -360,6 +368,10 @@ and **Interactive alignment** below.
   removed from the candidate mask when `marker_removal_enabled` is on.
 - **`color_mode`** (`'hsv'` or `'rgb'`) + **`hsv_range`**/**`rgb_range`** — the
   target flake color used for scoring (not for the substrate mask above).
+- **`extra_hsv_ranges`**/**`extra_rgb_ranges`** (default `[]`) — more target
+  colours for the same `color_mode`, e.g. flakes of two thicknesses: a pixel
+  counts as flake-coloured if it is inside the main range or any extra one.
+  Configs without these keys behave as before.
 - **`min_color_fraction`** — hard cutoff: a candidate region is discarded
   outright if less than this fraction of its pixels match the target color.
 - **`min_flake_area`** / **`max_flake_area`** — pixel-area bounds for a

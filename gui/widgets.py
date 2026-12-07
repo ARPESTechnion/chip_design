@@ -555,10 +555,110 @@ class RangeEditor(Editor):
         self.changed.emit()
 
 
+class _RangeSpec:
+    """The two things RangeEditor reads from a FieldSpec, for one list item."""
+
+    def __init__(self, cls):
+        self.base_type = cls
+        self.range_class = cls.__name__
+
+
+class RangeListEditor(Editor):
+    """A list[RGBRange] / list[HSVRange]: one RangeEditor per range, each with
+    a remove button, and "Add range…", which opens the colour picker and adds
+    the range picked there (cancel adds nothing)."""
+
+    def __init__(self, spec: FieldSpec):
+        super().__init__()
+        self.cls = spec.range_list_class
+        self.kind = self.cls.__name__
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        self.rows_box = QVBoxLayout()
+        self.rows_box.setContentsMargins(0, 0, 0, 0)
+        v.addLayout(self.rows_box)
+        h = QHBoxLayout()
+        self.add_btn = QPushButton('+ Add range…')
+        self.add_btn.setToolTip('Pick another flake colour from an image; it is added as one more range '
+                                '(a pixel matches if it is inside any of the ranges).')
+        self.add_btn.clicked.connect(self._add_picked)
+        h.addWidget(self.add_btn)
+        self.count_label = QLabel()
+        self.count_label.setStyleSheet('color: #666')
+        h.addWidget(self.count_label)
+        h.addStretch(1)
+        v.addLayout(h)
+        self.items: list[tuple[QWidget, RangeEditor]] = []
+        self._update_count()
+
+    def _add_row(self, value) -> RangeEditor:
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        ed = RangeEditor(_RangeSpec(self.cls))
+        ed.set_value(value)
+        ed.changed.connect(self.changed)
+        rm = QToolButton()          # first, so it stays in view when the row is wider than the form
+        rm.setText('✕')
+        rm.setToolTip('Remove this range')
+        rm.clicked.connect(lambda: self._remove(row))
+        h.addWidget(rm)
+        h.addWidget(ed, 1)
+        self.rows_box.addWidget(row)
+        self.items.append((row, ed))
+        self._update_count()
+        return ed
+
+    def _remove(self, row: QWidget) -> None:
+        self.items = [(w, e) for w, e in self.items if w is not row]
+        row.setParent(None)
+        row.deleteLater()
+        self._update_count()
+        self.changed.emit()
+
+    def _update_count(self) -> None:
+        n = len(self.items)
+        self.count_label.setText('no extra ranges' if n == 0 else f'{n} extra range{"s" if n > 1 else ""}')
+
+    def add_range(self, value) -> None:
+        self._add_row(value)
+        self.changed.emit()
+
+    def _add_picked(self) -> None:
+        img = RangeEditor.sample_image
+        if img is None or not Path(img).exists():
+            p, _ = QFileDialog.getOpenFileName(self, 'Sample image', str(REPO / 'flakes'),
+                                               'Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)')
+            if not p:
+                return
+            img = RangeEditor.sample_image = Path(p)
+        dlg = PickFromImageDialog(self, self.kind, Path(img), self.cls)
+        if dlg.exec() and dlg.result_range:
+            vals = dict(dlg.result_range)
+            if self.kind == 'RGBRange':
+                vals = {k: int(round(x)) for k, x in vals.items()}
+            self.add_range(self.cls(**vals))
+
+    def value(self):
+        return [ed.value() for _, ed in self.items]
+
+    def set_value(self, v) -> None:
+        for w, _ in self.items:
+            w.setParent(None)
+            w.deleteLater()
+        self.items = []
+        for r in v or []:
+            self._add_row(r)
+        self._update_count()
+        self.changed.emit()
+
+
 def make_editor(spec: FieldSpec) -> Editor:
     bt = spec.base_type
     if spec.range_class:
         ed: Editor = RangeEditor(spec)
+    elif spec.range_list_class is not None:
+        ed = RangeListEditor(spec)
     elif spec.meta.get('widget') == 'json' or bt in (list, dict) or getattr(bt, '__origin__', None) in (list, dict):
         ed = JsonEditor(spec)
     elif spec.choices:

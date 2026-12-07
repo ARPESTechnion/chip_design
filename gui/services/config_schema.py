@@ -71,6 +71,16 @@ class FieldSpec:
         bt = self.base_type
         return bt.__name__ if dataclasses.is_dataclass(bt) and bt.__name__ in RANGE_CLASSES else None
 
+    @property
+    def range_list_class(self):
+        """RGBRange / HSVRange for a list[RGBRange] / list[HSVRange] field, else None."""
+        bt = self.base_type
+        if typing.get_origin(bt) is list:
+            args = typing.get_args(bt)
+            if len(args) == 1 and dataclasses.is_dataclass(args[0]) and args[0].__name__ in RANGE_CLASSES:
+                return args[0]
+        return None
+
 
 _BANNER = re.compile(r'^\s*#\s*-{5,}\s*#\s*$')
 
@@ -166,4 +176,6 @@ def to_json_value(value):
     """What merge_save writes for a value (range dataclasses -> dicts)."""
     if dataclasses.is_dataclass(value):
         return dataclasses.asdict(value)
+    if isinstance(value, list):
+        return [to_json_value(v) for v in value]
     return value

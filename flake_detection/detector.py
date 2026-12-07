@@ -120,10 +120,15 @@ class ImageResult:
 
 def _build_target_color_mask(image_bgr: np.ndarray, config: DetectionConfig) -> np.ndarray:
     """
-    Build a mask of pixels matching the desired flake color (e.g. orange).
+    Build a mask of pixels matching the desired flake color (e.g. orange):
+    inside the target range or any of the extra ranges of the active mode.
     Used for color_fraction scoring (Stage 4). Not used for contour detection.
     """
-    return config.target_range().in_range(image_bgr)
+    ranges = config.target_ranges()
+    mask = ranges[0].in_range(image_bgr)
+    for r in ranges[1:]:
+        mask = cv2.bitwise_or(mask, r.in_range(image_bgr))
+    return mask
 
 
 # --------------------------------------------------------------------------- #

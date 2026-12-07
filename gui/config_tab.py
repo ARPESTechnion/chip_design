@@ -57,7 +57,7 @@ def profiles_using(path: Path) -> list[str]:
 
 # detection colour modes: which range field each mode value uses
 MODE_RANGES = {
-    'color_mode': {'rgb': 'rgb_range', 'hsv': 'hsv_range'},
+    'color_mode': {'rgb': ('rgb_range', 'extra_rgb_ranges'), 'hsv': ('hsv_range', 'extra_hsv_ranges')},
     'substrate_color_mode': {'rgb': 'substrate_rgb_range', 'hsv': 'substrate_hsv_range'},
     'marker_color_mode': {'rgb': 'marker_rgb_range', 'hsv': 'marker_hsv_range'},
 }
@@ -247,15 +247,16 @@ class StageForm(QWidget):
             if mode_key not in self.rows:
                 continue
             mode = self.rows[mode_key].editor.value()
-            for value, key in ranges.items():
-                if key not in self.rows:
-                    continue
-                row, on = self.rows[key], value == mode
-                row.container.setEnabled(on)
-                row.label.setEnabled(on)
-                tip = self.rows[key].editor.toolTip().split('<br><i>')[0]
-                note = '' if on else f"<br><i>Not used: {mode_key} is '{mode}'.</i>"
-                row.label.setToolTip(tip + note)
+            for value, keys in ranges.items():
+                for key in (keys,) if isinstance(keys, str) else keys:
+                    if key not in self.rows:
+                        continue
+                    row, on = self.rows[key], value == mode
+                    row.container.setEnabled(on)
+                    row.label.setEnabled(on)
+                    tip = self.rows[key].editor.toolTip().split('<br><i>')[0]
+                    note = '' if on else f"<br><i>Not used: {mode_key} is '{mode}'.</i>"
+                    row.label.setToolTip(tip + note)
 
     def apply_filter(self, show_advanced: bool, text: str) -> None:
         text = text.lower().strip()

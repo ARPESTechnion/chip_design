@@ -26,8 +26,8 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-    QScrollArea, QSplitter, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QFileDialog, QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QLabel,
+    QPushButton, QScrollArea, QSplitter, QVBoxLayout, QWidget,
 )
 
 from .image_view import wheel_factor, zoom_at
@@ -145,32 +145,44 @@ class ChipGridTab(QWidget):
         self._drawn_key = None
 
         v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
         self.title = QLabel('No profile')
         self.title.setStyleSheet('font-weight: bold')
         top.addWidget(self.title, 1)
-        self.show_template = QCheckBox('Show template')
-        self.show_template.setChecked(True)
-        self.show_template.toggled.connect(self._apply_layer_visibility)
-        top.addWidget(self.show_template)
-        self.show_ids = QCheckBox('Grid IDs')
-        self.show_ids.setChecked(True)
-        self.show_ids.toggled.connect(self._redraw)
-        top.addWidget(self.show_ids)
-        load = QPushButton('Load grid mask…')
-        load.setToolTip('Show any CIF mask (e.g. a different chip template) under the grid.')
-        load.clicked.connect(self._load_mask_dialog)
-        top.addWidget(load)
-        conv = QPushButton('Convert grid image to mask…')
-        conv.setToolTip('Threshold an image of the grid into polygons and save them as a CIF mask.')
-        conv.clicked.connect(self._convert_image)
-        top.addWidget(conv)
         fit = QPushButton('Fit')
         fit.clicked.connect(self.fit)
         top.addWidget(fit)
+        self.enlarge_btn = QPushButton('⤢ Enlarge')
+        self.enlarge_btn.setToolTip('Open the chip & grid view in its own (resizable) window; '
+                                    'close that window to bring it back here.')
+        self.enlarge_btn.clicked.connect(self.toggle_enlarged)
+        top.addWidget(self.enlarge_btn)
         v.addLayout(top)
+        tools = QHBoxLayout()
+        self.show_template = QCheckBox('Show template')
+        self.show_template.setChecked(True)
+        self.show_template.toggled.connect(self._apply_layer_visibility)
+        tools.addWidget(self.show_template)
+        self.show_ids = QCheckBox('Grid IDs')
+        self.show_ids.setChecked(True)
+        self.show_ids.toggled.connect(self._redraw)
+        tools.addWidget(self.show_ids)
+        tools.addStretch(1)
+        load = QPushButton('Load grid mask…')
+        load.setToolTip('Show any CIF mask (e.g. a different chip template) under the grid.')
+        load.clicked.connect(self._load_mask_dialog)
+        tools.addWidget(load)
+        conv = QPushButton('Convert grid image to mask…')
+        conv.setToolTip('Threshold an image of the grid into polygons and save them as a CIF mask.')
+        conv.clicked.connect(self._convert_image)
+        tools.addWidget(conv)
+        v.addLayout(tools)
+        self._window: QDialog | None = None
+        self._home = None          # (splitter, placeholder) while shown in its own window
+        self.compact = False
 
-        split = QSplitter(Qt.Orientation.Horizontal)
+        self.split = split = QSplitter(Qt.Orientation.Horizontal)
         self.scene = QGraphicsScene(self)
         self.view = _View(self)
         self.view.setScene(self.scene)
@@ -416,6 +428,80 @@ class ChipGridTab(QWidget):
         r = self.scene.sceneRect()
         if not r.isEmpty():
             self.view.fitInView(r, Qt.AspectRatioMode.KeepAspectRatio)
+
+    # ------------------------------------------------------- compact / enlarged --
+
+    def set_compact(self, compact: bool) -> None:
+        """Compact: a small view with the details below it (beside the grid-prep
+        form). Not compact: view and details side by side (own window)."""
+        self.compact = compact
+        if compact:
+            self.split.setOrientation(Qt.Orientation.Vertical)
+            self.split.setSizes([380, 420])
+        else:
+            self.split.setOrientation(Qt.Orientation.Horizontal)
+            self.split.setSizes([950, 420])
+        self.fit()
+
+    @property
+    def enlarged(self) -> bool:
+        return self._window is not None
+
+    def toggle_enlarged(self) -> None:
+        if self.enlarged:
+            self._window.close()       # finished -> _restore
+            return
+        parent = self.parentWidget()
+        if not isinstance(parent, QSplitter):
+            return
+        placeholder = QWidget()
+        pv = QVBoxLayout(placeholder)
+        note = QLabel('The chip & grid view is open in its own window.')
+        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        back = QPushButton('Bring it back here')
+        back.clicked.connect(self.toggle_enlarged)
+        pv.addStretch(1)
+        pv.addWidget(note)
+        pv.addWidget(back, 0, Qt.AlignmentFlag.AlignCenter)
+        pv.addStretch(1)
+        top = parent.window()     # before replaceWidget, which leaves this widget without a parent
+        sizes = parent.sizes()
+        parent.replaceWidget(parent.indexOf(self), placeholder)
+        parent.setSizes(sizes)
+        self._home = (parent, placeholder, self.compact)
+        dlg = QDialog(top)
+        dlg.setWindowTitle('Chip & grid')
+        dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowMaximizeButtonHint
+                           | Qt.WindowType.WindowMinimizeButtonHint)
+        QVBoxLayout(dlg).addWidget(self)
+        self.set_compact(False)
+        screen = dlg.screen().availableGeometry() if dlg.screen() else None
+        if screen is not None:
+            dlg.resize(int(screen.width() * 0.85), int(screen.height() * 0.85))
+        else:
+            dlg.resize(1400, 900)
+        dlg.finished.connect(self._restore)
+        self._window = dlg
+        self.enlarge_btn.setText('⤡ Back to the tab')
+        self.show()
+        dlg.show()
+        self.fit()
+
+    def _restore(self, *_) -> None:
+        if self._home is None:
+            return
+        parent, placeholder, compact = self._home
+        self._home = None
+        dlg, self._window = self._window, None
+        sizes = parent.sizes()
+        parent.replaceWidget(parent.indexOf(placeholder), self)
+        parent.setSizes(sizes)
+        placeholder.deleteLater()
+        self.show()
+        self.set_compact(compact)
+        self.enlarge_btn.setText('⤢ Enlarge')
+        if dlg is not None:
+            dlg.deleteLater()
 
     # ----------------------------------------------------------------- panel --
 
