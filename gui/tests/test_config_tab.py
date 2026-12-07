@@ -136,7 +136,7 @@ class TestImportExport(unittest.TestCase):
         old_profile = settings.value('run/profile')
         win = MainWindow(REPO / 'config' / 'TS34001.json')
         try:
-            ct = win.config_tab
+            ct = win.configs
             originals = {s: f.path.read_bytes() for s, f in ct.forms.items()}
             ct.forms['grid'].rows['grid_pitch_um'].editor.set_value(321.0)   # unsaved edit goes into the export
             path = ct.export_profile(self.tmp / 'exp', 'myprof')
@@ -155,6 +155,37 @@ class TestImportExport(unittest.TestCase):
                 settings.remove('run/profile')
             else:
                 settings.setValue('run/profile', old_profile)
+            win.deleteLater()
+
+
+class TestStageTabs(unittest.TestCase):
+    """One tab per stage: its form beside its tool, and only one editor per file."""
+
+    def test_layout_and_single_form_per_stage(self):
+        from gui.app import MainWindow
+        win = MainWindow(REPO / 'config' / 'TS34001.json')
+        try:
+            names = [win.tabs.tabText(i) for i in range(win.tabs.count())]
+            self.assertEqual(names, ['Run', 'Flake detection', 'Grid preparation', 'Contact placement',
+                                     'Results', 'History'])
+            pages = win.configs.pages
+            self.assertIs(pages['detection'].tool, win.detect_tab)
+            self.assertIs(pages['grid'].tool, win.chip_tab)
+            self.assertIs(pages['contacts'].tool, win.configs.device_preview)
+            # the detection test runs on the Flake detection form itself, not a copy
+            self.assertIs(win.detect_tab.form, win.configs.forms['detection'])
+            # an edit marks only its own stage tab, and Revert clears it
+            form = win.configs.forms['grid']
+            form.rows['grid_pitch_um'].editor.set_value(321.0)
+            self.assertEqual(win.tabs.tabText(2), 'Grid preparation •')
+            self.assertEqual(win.tabs.tabText(1), 'Flake detection')
+            self.assertEqual(win._unsaved(), ['Grid preparation'])
+            self.assertTrue(pages['grid'].save_btn.isEnabled())
+            self.assertFalse(pages['detection'].save_btn.isEnabled())
+            pages['grid'].revert_btn.click()
+            self.assertEqual(win.tabs.tabText(2), 'Grid preparation')
+            self.assertEqual(win._unsaved(), [])
+        finally:
             win.deleteLater()
 
 

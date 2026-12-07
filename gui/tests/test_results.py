@@ -184,8 +184,8 @@ class TestDetectionTest(unittest.TestCase):
         self.assertIn('0 flake(s) chosen', tab.status.text())
         self.assertEqual(cfg_copy.read_bytes(), before)
 
-        # Apply to profile writes exactly those two values
-        self.assertEqual(tab.apply_to_profile(), 2)
+        # the form's Save writes exactly those two values
+        self.assertEqual(tab.form.save(), 2)
         saved = json.loads(cfg_copy.read_text())
         self.assertEqual(saved['min_flake_area'], 10 ** 8)
         diff = sum(a != b for a, b in zip(before.splitlines(), cfg_copy.read_bytes().splitlines()))

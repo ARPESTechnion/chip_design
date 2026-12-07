@@ -1,8 +1,8 @@
 """
-Detection test tab: run flake detection on ONE image, in-process (no MATLAB,
+Detection test: run flake detection on ONE image, in-process (no MATLAB,
 no output folder), and re-run it a moment after every parameter change. The
-form is the profile's detection config; "Apply to profile" saves the edited
-values into that file (merge-save, like the Configuration tab).
+form is the Flake detection tab's form (shown on its left); its Save writes the
+values into the profile's detection file.
 
 Colours in the annotated image (flake_detection.detector._annotate_image):
 green passed, red size, blue border, grey shape, orange colour, yellow
@@ -20,8 +20,8 @@ import cv2
 from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
+    QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .config_tab import StageForm
@@ -71,7 +71,11 @@ class _Job(QRunnable):
 
 
 class DetectTestTab(QWidget):
-    def __init__(self, parent=None):
+    """The detection test, shown beside the Flake detection form. `form` is
+    that form: every edit re-runs detection on the shown image; saving is the
+    form's own Save. Without a form (tests, stand-alone) it makes its own."""
+
+    def __init__(self, parent=None, form: StageForm | None = None):
         super().__init__(parent)
         self.settings = QSettings('FlakeForge', 'GUI')
         self.profile: Profile | None = None
@@ -85,46 +89,16 @@ class DetectTestTab(QWidget):
         self._pool.setMaxThreadCount(1)
         self._timer = QTimer(self, singleShot=True, interval=DEBOUNCE_MS)
         self._timer.timeout.connect(self.run_now)
+        self.form = form if form is not None else StageForm('detection', QTextBrowser())
+        self.form.edited.connect(self.schedule)
+        self.form.dirty_changed.connect(lambda _d: self.schedule())   # revert / reload
 
         v = QVBoxLayout(self)
-        split = QSplitter(Qt.Orientation.Horizontal)
-
-        # left: the detection config form -------------------------------------
-        left = QWidget()
-        lv = QVBoxLayout(left)
-        lv.setContentsMargins(0, 0, 0, 0)
-        top = QHBoxLayout()
-        self.title = QLabel('No profile')
-        self.title.setStyleSheet('font-weight: bold')
-        top.addWidget(self.title, 1)
-        self.advanced_check = QCheckBox('Show advanced')
-        top.addWidget(self.advanced_check)
-        lv.addLayout(top)
-        self.filter_edit = QLineEdit(placeholderText='Filter fields…')
-        lv.addWidget(self.filter_edit)
-        self.help_view = QTextBrowser()
-        self.help_view.setMaximumHeight(110)
-        self.form = StageForm('detection', self.help_view)
-        self.form.edited.connect(self.schedule)
-        self.form.dirty_changed.connect(self._on_dirty)
-        lv.addWidget(self.form, 1)
-        lv.addWidget(self.help_view)
-        fb = QHBoxLayout()
-        self.dirty_label = QLabel()
-        fb.addWidget(self.dirty_label, 1)
-        self.revert_btn = QPushButton('Revert')
-        self.revert_btn.clicked.connect(self.form.revert)
-        self.revert_btn.clicked.connect(self.schedule)
-        self.apply_btn = QPushButton('Apply to profile')
-        self.apply_btn.setStyleSheet('font-weight: bold')
-        self.apply_btn.setToolTip("Save these values into the profile's detection config file.")
-        self.apply_btn.clicked.connect(self.apply_to_profile)
-        fb.addWidget(self.revert_btn)
-        fb.addWidget(self.apply_btn)
-        lv.addLayout(fb)
-        split.addWidget(left)
-        self.filter_edit.textChanged.connect(self._apply_filter)
-        self.advanced_check.toggled.connect(self._apply_filter)
+        v.setContentsMargins(0, 0, 0, 0)
+        head = QLabel('<b>Detection test</b> — runs the values on the left on one image, '
+                      'a moment after every change (nothing is saved).')
+        head.setWordWrap(True)
+        v.addWidget(head)
 
         # right: image + result ----------------------------------------------
         right = QWidget()
@@ -177,46 +151,23 @@ class DetectTestTab(QWidget):
         vsplit.setStretchFactor(1, 1)
         vsplit.setSizes([620, 170])
         rv.addWidget(vsplit, 1)
-        split.addWidget(right)
-        split.setStretchFactor(0, 0)
-        split.setStretchFactor(1, 1)
-        split.setSizes([470, 1030])
+        v.addWidget(right, 1)
         for key, d in ((Qt.Key.Key_PageUp, -1), (Qt.Key.Key_PageDown, 1)):
             QShortcut(QKeySequence(key), self, lambda d=d: self.step_image(d),
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         for key, d in ((Qt.Key.Key_Left, -1), (Qt.Key.Key_Right, 1)):
             QShortcut(QKeySequence(key), self.view, lambda d=d: self.step_image(d),
                       context=Qt.ShortcutContext.WidgetShortcut)
-        self.other_form = None   # the Configuration tab's detection form (set by the main window)
         self._result = None
-        v.addWidget(split, 1)
-
         self._annotated = None
-        self._apply_filter()
-        self._on_dirty(False)
 
     # -------------------------------------------------------------- profile --
 
     def set_profile(self, profile: Profile | None, input_folder: Path | None = None) -> None:
+        """The form itself is loaded by its stage page; this picks the images."""
         self.profile = profile
-        if profile is None:
-            self.title.setText('No profile')
-            return
-        self.title.setText(f'Detection config of {profile.name}')
-        try:
-            self.form.load(profile.stage_configs['detection'])
-        except Exception as e:  # noqa: BLE001
-            self.form.file_label.setText(f"<span style='color:#c62828'>Cannot load: {e}</span>")
         self.set_image_folder(input_folder)
-        self._apply_filter()
         self.schedule()
-
-    def reload_if_clean(self, path: Path) -> None:
-        """The same file was saved elsewhere (Configuration tab)."""
-        if self.form.path is not None and Path(path).resolve() == self.form.path.resolve() \
-                and not self.form.changes():
-            self.form.load(self.form.path)
-            self.schedule()
 
     def set_image_folder(self, folder: Path | None) -> None:
         """Fill the image list from a folder and show one image: the current
@@ -247,43 +198,6 @@ class DetectTestTab(QWidget):
         i, n = self.image_combo.currentIndex(), self.image_combo.count()
         self.prev_btn.setEnabled(i > 0)
         self.next_btn.setEnabled(0 <= i < n - 1)
-
-    def _apply_filter(self) -> None:
-        self.form.apply_filter(self.advanced_check.isChecked(), self.filter_edit.text())
-
-    def _on_dirty(self, dirty: bool) -> None:
-        self.apply_btn.setEnabled(dirty)
-        self.revert_btn.setEnabled(dirty)
-        self.dirty_label.setText('Edited — not saved to the profile yet' if dirty else '')
-
-    def apply_to_profile(self) -> int:
-        """Save the edited values into the profile's detection file. If the
-        Configuration tab has its own unsaved edits of the same file, ask
-        first: they are discarded (that tab reloads the file)."""
-        changes = self.form.changes()
-        if not changes:
-            return 0
-        other = self.other_form
-        if other is not None and other.path is not None and self.form.path is not None \
-                and other.path.resolve() == self.form.path.resolve() and other.changes():
-            names = ', '.join(sorted(other.changes()))
-            ans = QMessageBox.question(
-                self, 'Unsaved edits in the Configuration tab',
-                f"The Configuration tab has unsaved edits of the same detection file ({names}).\n\n"
-                "Apply these test values and discard those edits?")
-            if ans != QMessageBox.StandardButton.Yes:
-                return 0
-            other.revert()
-        try:
-            n = self.form.save()
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, 'Not saved', str(e))
-            return 0
-        shown = ', '.join(sorted(changes)[:6]) + (' …' if len(changes) > 6 else '')
-        self.dirty_label.setText(f"<span style='color:#2e7d32'>Saved {n} value(s) to {self.form.path.name}: "
-                                 f"{shown}</span>")
-        self.dirty_label.setToolTip('\n'.join(f'{k} = {v}' for k, v in sorted(changes.items())))
-        return n
 
     # ---------------------------------------------------------------- image --
 

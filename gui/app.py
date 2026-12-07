@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox, QTabWidget
 from config_io import merge_save  # noqa: E402
 
 from .chip_grid_tab import ChipGridTab  # noqa: E402
-from .config_tab import ConfigTab  # noqa: E402
+from .config_tab import StageConfigs  # noqa: E402
 from .detect_test_tab import DetectTestTab  # noqa: E402
 from .history_tab import HistoryTab  # noqa: E402
 from .results_tab import ResultsTab  # noqa: E402
@@ -39,27 +39,29 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.run_tab = RunTab(self, profile)
         self.tabs.addTab(self.run_tab, 'Run')
-        self.config_tab = ConfigTab(self)
-        self.tabs.addTab(self.config_tab, 'Configuration')
-        self.detect_tab = DetectTestTab(self)
-        self.tabs.addTab(self.detect_tab, 'Detection test')
+        # one tab per stage: its config form beside the tool that uses it
+        self.configs = StageConfigs(self)
+        pages = self.configs.pages
+        self.detect_tab = DetectTestTab(form=self.configs.forms['detection'])
+        pages['detection'].set_tool(self.detect_tab, (470, 1030))
+        self.chip_tab = ChipGridTab()
+        pages['grid'].set_tool(self.chip_tab, (470, 1030))
+        for stage, page in pages.items():
+            self.tabs.addTab(page, page.label)
+            page.dirty_changed.connect(lambda d, s=stage: self._mark_tab(s, d))
         self.results_tab = ResultsTab(self)
         self.tabs.addTab(self.results_tab, 'Results')
         self.history_tab = HistoryTab(self)
         self.tabs.addTab(self.history_tab, 'History')
-        self.chip_tab = ChipGridTab(self)
-        self.tabs.addTab(self.chip_tab, 'Chip && Grid')
         self.setCentralWidget(self.tabs)
 
-        # The Configuration and Detection-test tabs edit the profile chosen in the Run tab.
+        # the stage tabs edit the profile chosen in the Run tab
         self.run_tab.profile_changed.connect(self._on_profile_changed)
-        self.config_tab.profiles_changed.connect(self.run_tab.select_profile)
+        self.configs.profiles_changed.connect(self.run_tab.select_profile)
+        self.run_tab.save_as_btn.clicked.connect(self.configs.save_as_new_profile)
+        self.run_tab.export_profile_btn.clicked.connect(self.configs.export_profile_dialog)
         self.run_tab.input_edit.editingFinished.connect(
             lambda: self.detect_tab.set_image_folder(self.run_tab._paths()[0]))
-        # one detection file, two editors: a save in either reloads the other (if it has no edits)
-        self.config_tab.forms['detection'].saved.connect(self.detect_tab.reload_if_clean)
-        self.detect_tab.other_form = self.config_tab.forms["detection"]
-        self.detect_tab.form.saved.connect(self._reload_config_form)
         # results and history
         self.run_tab.run_finished.connect(lambda out: self.results_tab.load(Path(out)))
         self.run_tab.history_changed.connect(self.history_tab.refresh)
@@ -68,44 +70,38 @@ class MainWindow(QMainWindow):
         self.chip_tab.use_template_requested.connect(self.use_template)
         # the chip view follows the grid-prep / contacts forms live (unsaved edits included)
         for stage in ('grid', 'contacts'):
-            form = self.config_tab.forms[stage]
+            form = self.configs.forms[stage]
             form.edited.connect(self._refresh_chip)
             form.dirty_changed.connect(self._refresh_chip)
         self._on_profile_changed(self.run_tab.profile)
 
+    def _mark_tab(self, stage: str, dirty: bool) -> None:
+        page = self.configs.pages[stage]
+        self.tabs.setTabText(self.tabs.indexOf(page), page.label + (' •' if dirty else ''))
+
     def _refresh_chip(self, *_):
-        grid, contacts = self.config_tab.forms['grid'], self.config_tab.forms['contacts']
+        grid, contacts = self.configs.forms['grid'], self.configs.forms['contacts']
         if grid.loaded is None or contacts.loaded is None:
             return
         self.chip_tab.update_config(grid.current_config(),
                                     contacts.rows['chip_border_margin_um'].editor.value())
 
     def _unsaved(self) -> list[str]:
-        out = []
-        if self.config_tab.is_dirty():
-            out.append('Configuration')
-        if self.detect_tab.form.loaded is not None and self.detect_tab.form.changes():
-            out.append('Detection test')
-        return out
+        return self.configs.dirty_stages()
 
     def _save_all(self) -> bool:
-        ok = True
-        if self.config_tab.is_dirty():
-            ok = self.config_tab.save() and ok
-        if self.detect_tab.form.loaded is not None and self.detect_tab.form.changes():
-            ok = bool(self.detect_tab.apply_to_profile()) and ok
-        return ok
+        return self.configs.save()
 
     def _on_profile_changed(self, profile) -> None:
         unsaved = self._unsaved()
         if unsaved:
             answer = QMessageBox.question(
                 self, 'Unsaved configuration changes',
-                f"Save the changes ({', '.join(unsaved)}) to {self.config_tab.profile.name} before switching?",
+                f"Save the changes ({', '.join(unsaved)}) to {self.configs.profile.name} before switching?",
                 QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard)
             if answer == QMessageBox.StandardButton.Save:
                 self._save_all()
-        self.config_tab.set_profile(profile)
+        self.configs.set_profile(profile)
         self.detect_tab.set_profile(profile, self.run_tab._paths()[0])
         self.chip_tab.set_profile(profile)
 
@@ -114,7 +110,7 @@ class MainWindow(QMainWindow):
         profile template"). Saved straight into the grid-prep config file
         (merge-save) unless that form has unsaved edits: then it becomes one
         more edit there, saved with the rest."""
-        form = self.config_tab.forms['grid']
+        form = self.configs.forms['grid']
         if path is None or form.path is None:
             return False
         path = Path(path).resolve()
@@ -125,8 +121,8 @@ class MainWindow(QMainWindow):
         editor = form.rows['template_cif_path'].editor
         if form.changes():
             editor.set_value(value)
-            QMessageBox.information(self, 'Template set', f"template_cif_path = {value}\n\nSet in Configuration → "
-                                    "Grid preparation, together with your other unsaved edits there: Save to keep it.")
+            QMessageBox.information(self, 'Template set', f"template_cif_path = {value}\n\nSet in the form on the left, "
+                                    "together with your other unsaved edits there: Save to keep it.")
             return True
         if confirm and QMessageBox.question(
                 self, 'Use as profile template',
@@ -139,11 +135,6 @@ class MainWindow(QMainWindow):
         self.chip_tab.load_mask(None)
         self._refresh_chip()
         return True
-
-    def _reload_config_form(self, path) -> None:
-        form = self.config_tab.forms['detection']
-        if form.path is not None and Path(path).resolve() == form.path.resolve() and not form.changes():
-            form.load(form.path)
 
     def _rerun(self, output, from_stage: str, review_alignment: bool, profile_path) -> None:
         self.tabs.setCurrentWidget(self.run_tab)

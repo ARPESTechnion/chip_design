@@ -1,7 +1,7 @@
 """
-Chip & Grid tab: the marker grid that calibration and placement assume,
-drawn straight from the profile's configs (no image overlay; that is CleWin's
-job).
+Chip & grid view, beside the form in the Grid preparation tab: the marker
+grid that calibration and placement assume, drawn straight from the
+profile's configs (no image overlay; that is CleWin's job).
 
 - 25 x 25 grid (letters A..Y) at grid_pitch_um, with two-letter grid IDs:
   X_um = placement_x_offset_um + col * pitch, Y_um = placement_y_offset_um - row * pitch
@@ -16,7 +16,7 @@ job).
   since an image named there has no right-hand marker (default pair
   direction col+1) and fails calibration.
 
-The view follows the Configuration tab live (unsaved edits included).
+The view follows the grid-prep and contacts forms live (unsaved edits included).
 """
 
 from __future__ import annotations
@@ -248,7 +248,7 @@ class ChipGridTab(QWidget):
 
     def update_config(self, grid_cfg=None, margin_um: float | None = None) -> None:
         """Redraw for these values (None keeps the current one) -- the
-        Configuration tab calls this on every edit."""
+        main window calls this on every edit."""
         if grid_cfg is not None:
             self.grid_cfg = grid_cfg
         if margin_um is not None:

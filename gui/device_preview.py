@@ -2,7 +2,7 @@
 Device preview: the Hall bar or Ring the pipeline would place on one flake,
 drawn in CleWin layer colours, redrawn a moment after every change to the
 Contacts form (unsaved values included). Sits beside the Contacts form in
-the Configuration tab.
+the Contact placement tab.
 
 Flake: a test rectangle (length / width / rotation) or a real flake from a
 run's cif_export_results/flakes/<image>.json. The device is placed alone on

@@ -17,7 +17,7 @@ https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=dri
 - [What it produces](#what-it-produces)
 - [Setup](#setup)
 - [Using the GUI](#using-the-gui)
-  - [Run](#run) · [Configuration](#configuration-tab) · [Device preview](#device-preview) · [Detection test](#detection-test) · [Results](#results) · [History](#history) · [Chip & Grid](#chip--grid)
+  - [Run](#run) · [Stage tabs](#stage-tabs) · [Flake detection](#flake-detection-tab) · [Grid preparation](#grid-preparation-tab) · [Contact placement](#contact-placement-tab) · [Results](#results) · [History](#history)
 - [Configuration](#configuration)
   - [Top-level pipeline config](#configpipeline_configjson-top-level)
   - [`flake_detection`'s config](#flake_detections-config-eg-flake_detectionconfigorange_flakes_tunedjson)
@@ -147,6 +147,11 @@ A **profile** is one top-level pipeline config (`config/<dataset>.json`)
 together with the three stage configs it points to. You pick it in the Run
 tab, and every other tab follows it.
 
+The tabs follow the pipeline: **Run**, then one tab per stage (**Flake
+detection**, **Grid preparation**, **Contact placement**) with that stage's
+config form on the left and the tool that works on it on the right, then
+**Results** and **History**. Each config file is edited in exactly one place.
+
 ### Run
 
 ![Run tab](docs/images/gui_run.png)
@@ -168,56 +173,102 @@ tab, and every other tab follows it.
   be filtered to alerts only.
 - **Open in CleWin** opens the output layout with the `.cif` file
   association; **Open output folder** opens the folder.
+- Profile files: **Open…** next to *Profile* uses a profile file from
+  anywhere (such as an exported one). **Save as new profile…** copies the
+  profile's four config files under a new name, with any unsaved edits from
+  the stage tabs (the original files stay as they were). **Export profile…**
+  writes the whole profile (`<name>.json` plus `<name>_detection.json`,
+  `<name>_grid.json`, `<name>_contacts.json`, with the values on screen) into
+  a folder; the top-level file points at the stage files by absolute path.
 
-### Configuration tab
+### Stage tabs
 
-![Configuration tab](docs/images/gui_configuration.png)
+The left side of each stage tab is a form for that stage's config, generated
+from the config class, so a new config field appears without any GUI change.
+Hovering a field shows its description, unit and default. Values that differ
+from the default are highlighted and have a reset button. Fields that only
+matter when tuning are hidden until you tick **Show advanced** (every Hall
+bar and Ring field is always shown); the placement search settings are among
+them, and are greyed out unless `strategy` is `search`. Each colour range
+(target flake colour, substrate, markers) has a mode field, `rgb` or `hsv`,
+and the range the mode does not use is greyed out. HSV ranges use the common
+scale (H 0–360, S/V 0–100).
 
-One form per stage, generated from the config classes, so a new config field
-appears without any GUI change. Hovering a field shows its description, unit
-and default. Values that differ from the default are highlighted and have a
-reset button, and unsaved edits are marked with •. Fields that only matter
-when tuning are hidden until you tick **Show advanced** (every Hall bar and Ring
-field is always shown); the placement search
-settings are among them, and are greyed out unless `strategy` is `search`.
-Each colour range (target flake colour, substrate, markers) has a mode
-field, `rgb` or `hsv`, and the range the mode does not use is greyed out.
-HSV ranges use the common scale (H 0–360, S/V 0–100).
+An edited value is marked with •, and so is the tab's name until you save.
+**Save** writes only the values you edited into the existing JSON file,
+keeping its `_comment` keys, order and layout; **Revert** drops the edits. If
+a stage config is shared by several profiles, the form says so. Switching
+profile or quitting with unsaved edits asks first.
 
-**Pick from image…** opens the colour picker, on the current Detection-test
-image if there is one. Drag a rectangle over the colour you want; a click
-takes a 5 × 5 px spot, and **Shift**+drag adds more regions. For each channel
-the range is the 2nd–98th percentile of all selected pixels, so a few stray
-pixels don't stretch it. The wheel zooms and right-drag pans. Big swatches
-show the range's min, max and the selection's mean colour, and **Show
-matching pixels** highlights everything the range catches in the image.
-**Use this range** (or Enter) puts the range into the field.
+- **Import…** loads another config file of that stage (e.g. a colleague's
+  detection config) into the form as unsaved edits; **Save** then writes them
+  into the profile's own file.
+- **Export…** writes the stage, with every value on screen (saved or not), to
+  a new JSON file.
+
+**Pick from image…** opens the colour picker, on the image shown in the
+detection test if there is one. Drag a rectangle over the colour you want; a
+click takes a 5 × 5 px spot, and **Shift**+drag adds more regions. For each
+channel the range is the 2nd–98th percentile of all selected pixels, so a few
+stray pixels don't stretch it. The wheel zooms (at the cursor) and right-drag
+pans. Big swatches show the range's min, max and the selection's mean colour,
+and **Show matching pixels** highlights everything the range catches in the
+image. **Use this range** (or Enter) puts the range into the field.
 
 ![Colour picker: two regions of substrate selected, matching pixels shown in cyan](docs/images/gui_color_picker.png)
 
-**Save changes** writes only the values you edited into the existing JSON
-file, keeping its `_comment` keys, order and layout. **Save as new profile…**
-copies the profile's four config files under a new name. If a stage config is
-shared by several profiles, the form says so.
+### Flake detection tab
 
-Config files elsewhere:
+![Flake detection tab: the detection form beside the detection test](docs/images/gui_flake_detection.png)
 
-- **Import stage config…** loads another JSON file of the stage shown (e.g. a
-  colleague's detection config) into the form as unsaved edits; **Save
-  changes** then writes them into the profile's own file.
-- **Export stage config…** writes the stage shown, with every value on screen
-  (saved or not), to a new JSON file.
-- **Export profile…** writes the whole profile (`<name>.json` plus
-  `<name>_detection.json`, `<name>_grid.json`, `<name>_contacts.json`) into a
-  folder. The top-level file points at the stage files by absolute path.
-- **Open…** next to *Profile* in the Run tab uses a profile file from
-  anywhere, such as an exported one.
+Beside the detection form is the **detection test**: flake detection on one
+image, inside the GUI (no MATLAB, no output folder), in under a second. Every
+change in the form reruns it, so you can watch what a threshold does before
+saving it. The annotated image uses the colours of
+[Running `flake_detection` alone](#running-flake_detection-alone), and the
+table lists every size-passing candidate with its scores; click a row to box
+that flake on the image. ◀ / ▶ (or Page Up / Page Down, or ← / → over the
+image) step through the input folder; **Browse…** tests any other image.
 
-### Device preview
+### Grid preparation tab
 
-![Device preview beside the Contacts form](docs/images/gui_device_preview.png)
+![Grid preparation tab, the chip view zoomed in on the top-left corner of the chip](docs/images/gui_grid_preparation.png)
 
-The Contacts form has a preview beside it of the Hall bar or Ring the
+Beside the grid-prep form is the **chip & grid view**: the marker grid that
+calibration and placement assume, drawn from the profile's configs. It shows
+the 25 × 25 grid IDs at `grid_pitch_um`, column/row A at
+`placement_x_offset_um` / `placement_y_offset_um`, the chip edges read from
+the template CIF and the contact keep-out (`chip_border_margin_um`, from the
+contacts config). Hovering shows a grid ID and its chip coordinate, which is
+where an image with that name is placed. Also shown: the crosshair template
+with its measured core, and warnings for the rightmost column (no right-hand
+marker, so images named there fail calibration) and for a grid that extends
+past the chip. It redraws as you edit the form (unsaved values included).
+
+The template CIF (`template_cif_path`) is drawn under the grid in its CleWin
+layer colours; each layer can be hidden, and **Grid IDs** hides the ID
+labels. Its own marker labels should sit on the computed grid IDs.
+
+- **Load grid mask…** shows any other CIF instead. **Use as profile
+  template** saves it as `template_cif_path` in the grid-prep config (only
+  that value changes; if the form has unsaved edits it becomes one more of
+  them); **Back to profile's template** returns.
+- **Convert grid image to mask…** turns an image of the grid (photo, scan,
+  screenshot) into a CIF mask. It thresholds the image (Otsu, or a manual
+  threshold; **Invert** for dark features), keeps the outer outlines of the
+  regions larger than *Min area* and simplifies them, then places them on the
+  chip with a scale in µm/px (**Fit to chip width** uses the template's chip
+  width) and the chip position of the image centre. The preview shows the
+  polygons in red. The saved CIF uses the pipeline's units and opens in
+  CleWin.
+
+![Convert grid image to mask](docs/images/gui_grid_mask.png)
+
+### Contact placement tab
+
+![Contact placement tab: the contacts form beside the device preview](docs/images/gui_contact_placement.png)
+
+Beside the contacts form is the **device preview**: the Hall bar or Ring the
 pipeline would place, using the values in the form (saved or not). It is
 redrawn a moment after every change, so you can see what each Hall bar and
 Ring setting does. The flake is a test rectangle you size and rotate, or a
@@ -233,21 +284,6 @@ involved. It also warns when the flake is below the Hall size gate
 pipeline would not try a Hall bar at all:
 
 ![Device preview when the Hall bar does not fit](docs/images/gui_device_preview_fail.png)
-
-### Detection test
-
-![Detection test tab](docs/images/gui_detection_test.png)
-
-Runs flake detection on one image, inside the GUI (no MATLAB, no output
-folder), in under a second. Every parameter change reruns it, so you can
-watch what a threshold does. The annotated image uses the colours of
-[Running `flake_detection` alone](#running-flake_detection-alone), and the
-table lists every size-passing candidate with its scores; click a row to
-box that flake on the image. ◀ / ▶ (or Page Up / Page Down, or ← / → over
-the image) step through the input folder. **Apply to profile** saves the
-edited values into the profile's detection config, the same way the
-Configuration tab does, and lists what it saved. If the Configuration tab has
-its own unsaved edits of the same file, it asks before discarding them.
 
 ### Results
 
@@ -277,38 +313,6 @@ Select two runs and **Compare…** to see their counts side by side and every
 config value that differs between them:
 
 ![Comparing two runs](docs/images/gui_compare.png)
-
-### Chip & Grid
-
-![Chip & Grid tab, zoomed in on the top-left corner of the chip](docs/images/gui_chip_grid.png)
-
-Draws the marker grid that calibration and placement assume, from the
-profile's configs: the 25 × 25 grid IDs at `grid_pitch_um`, column/row A at
-`placement_x_offset_um` / `placement_y_offset_um`, the chip edges read from
-the template CIF and the contact keep-out (`chip_border_margin_um`). Hovering
-shows a grid ID and its chip coordinate, which is where an image with that
-name is placed. Also shown: the crosshair template with its measured core,
-and warnings for the rightmost column (no right-hand marker, so images named
-there fail calibration) and for a grid that extends past the chip. It
-updates as you edit those fields in the Configuration tab.
-
-The template CIF (`template_cif_path`) is drawn under the grid in its CleWin
-layer colours; each layer can be hidden, and **Grid IDs** hides the ID
-labels. Its own marker labels should sit on the computed grid IDs.
-
-- **Load grid mask…** shows any other CIF instead. **Use as profile
-  template** saves it as `template_cif_path` in the grid-prep config (only
-  that value changes); **Back to profile's template** returns.
-- **Convert grid image to mask…** turns an image of the grid (photo, scan,
-  screenshot) into a CIF mask. It thresholds the image (Otsu, or a manual
-  threshold; **Invert** for dark features), keeps the outer outlines of the
-  regions larger than *Min area* and simplifies them, then places them on the
-  chip with a scale in µm/px (**Fit to chip width** uses the template's chip
-  width) and the chip position of the image centre. The preview shows the
-  polygons in red. The saved CIF uses the pipeline's units and opens in
-  CleWin.
-
-![Convert grid image to mask](docs/images/gui_grid_mask.png)
 
 ## Configuration
 

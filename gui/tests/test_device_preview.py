@@ -75,11 +75,11 @@ class TestPreviewInConfigTab(unittest.TestCase):
         from gui.app import MainWindow
         win = MainWindow(REPO / 'config' / 'TS34001.json')
         try:
-            dp = win.config_tab.device_preview
+            dp = win.configs.device_preview
             self.assertTrue(dp.wait_idle())
             self.assertTrue(dp.result.ok)
             self.assertEqual(dp.result.mode, 'hall')
-            form = win.config_tab.forms['contacts']
+            form = win.configs.forms['contacts']
             self.assertFalse(form.rows['hall.voltage_width'].spec.meta.get('advanced'))
             form.rows['hall.voltage_width'].editor.set_value(2.5)
             self.assertTrue(dp.wait_idle())

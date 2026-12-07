@@ -53,19 +53,19 @@ class TestChipGrid(unittest.TestCase):
         tab.hover(x, y)
         self.assertIn('rightmost column', tab.hover_label.text())
 
-    def test_follows_config_tab_edits(self):
+    def test_follows_form_edits(self):
         from gui.app import MainWindow
         win = MainWindow(REPO / 'config' / 'TS34001.json')
         try:
-            form = win.config_tab.forms['grid']
+            form = win.configs.forms['grid']
             form.rows['grid_pitch_um'].editor.set_value(250.0)
             self.assertEqual(win.chip_tab.grid_cfg.grid_pitch_um, 250.0)
             self.assertIn('past the chip bounds', win.chip_tab.warnings.text())
             form.revert()
             self.assertEqual(win.chip_tab.grid_cfg.grid_pitch_um, self.cfg.grid_pitch_um)
-            win.config_tab.forms['contacts'].rows['chip_border_margin_um'].editor.set_value(123.0)
+            win.configs.forms['contacts'].rows['chip_border_margin_um'].editor.set_value(123.0)
             self.assertEqual(win.chip_tab.margin_um, 123.0)
-            win.config_tab.forms['contacts'].revert()
+            win.configs.forms['contacts'].revert()
         finally:
             win.deleteLater()
 
@@ -158,10 +158,10 @@ class TestTemplateMask(unittest.TestCase):
         try:
             # switch the window to the temp copy (the Run tab lists only config/*.json)
             profile = load_profile(prof_path)
-            win.config_tab.set_profile(profile)
+            win.configs.set_profile(profile)
             win.chip_tab.set_profile(profile)
             grid_file = self.tmp / 'grid_preperation.json'
-            self.assertEqual(win.config_tab.forms['grid'].path.resolve(), grid_file.resolve())
+            self.assertEqual(win.configs.forms['grid'].path.resolve(), grid_file.resolve())
             before = grid_file.read_text()
             self.assertTrue(win.use_template(mask, confirm=False))
             saved = json.loads(grid_file.read_text())

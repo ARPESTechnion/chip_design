@@ -110,6 +110,18 @@ class RunTab(QWidget):
         open_btn.clicked.connect(self._open_profile)
         prow.addWidget(open_btn)
         form.addRow('Profile', prow)
+        # profile-wide actions (the main window connects them to the stage forms)
+        arow = QHBoxLayout()
+        self.save_as_btn = QPushButton('Save as new profile…')
+        self.save_as_btn.setToolTip('Copy this profile and its three stage configs under a new name, with any '
+                                    'unsaved edits in the stage tabs (the original files stay as they are).')
+        self.export_profile_btn = QPushButton('Export profile…')
+        self.export_profile_btn.setToolTip('Write the profile and its three stage configs (values on screen) '
+                                           'into a folder of your choice.')
+        arow.addWidget(self.save_as_btn)
+        arow.addWidget(self.export_profile_btn)
+        arow.addStretch(1)
+        form.addRow('', arow)
         self.stage_label = QLabel()
         self.stage_label.setWordWrap(True)
         self.stage_label.setStyleSheet('color: #555')

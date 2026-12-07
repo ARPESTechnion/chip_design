@@ -1,5 +1,6 @@
 """
-Configuration tab: generated forms for the profile's three stage configs.
+Stage config forms: one generated form per stage config of the profile, each
+shown in its stage's tab (StagePage) beside that stage's tool.
 
 Values highlighted in yellow differ from the dataclass default (with a
 per-field reset); a • marks an unsaved change. Save patches only the changed
@@ -13,10 +14,10 @@ import json
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QScrollArea, QSplitter, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSplitter, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
 from config_io import merge_save
@@ -28,6 +29,7 @@ from .services.profiles import CONFIG_DIR, REPO, Profile, list_profiles, load_pr
 from .device_preview import DevicePreview
 from .widgets import make_editor
 
+TAB_NAMES = {'detection': 'Flake detection', 'grid': 'Grid preparation', 'contacts': 'Contact placement'}
 CHANGED_STYLE = 'background: #f9eeda; border-radius: 3px; padding: 1px 3px'
 
 
@@ -305,12 +307,17 @@ class StageForm(QWidget):
         self.current_config().save(path)
 
 
-class ConfigTab(QWidget):
-    profiles_changed = Signal(object)   # path of a newly created profile
+class StagePage(QWidget):
+    """One pipeline stage's tab: its config form (left) beside the tool that
+    works on it (right): the detection test, the chip & grid view, the
+    device preview. The form is the only editor of that stage's file."""
 
-    def __init__(self, parent=None):
+    dirty_changed = Signal(bool)
+
+    def __init__(self, stage: str, parent=None):
         super().__init__(parent)
-        self.profile: Profile | None = None
+        self.stage = stage
+        self.label = TAB_NAMES.get(stage, STAGES[stage][2])
         v = QVBoxLayout(self)
 
         top = QHBoxLayout()
@@ -326,151 +333,175 @@ class ConfigTab(QWidget):
         v.addLayout(top)
 
         self.help_view = QTextBrowser()
-        self.help_view.setMaximumHeight(150)
+        self.help_view.setMaximumHeight(130)
         self.help_view.setPlaceholderText('Hover over a field to see what it does.')
+        self.form = StageForm(stage, self.help_view)
+        self.form.dirty_changed.connect(self._on_dirty)
 
-        self.stage_tabs = QTabWidget()
-        self.forms: dict[str, StageForm] = {}
-        self.device_preview: DevicePreview | None = None
-        for stage, (_, _, label) in STAGES.items():
-            form = StageForm(stage, self.help_view)
-            form.dirty_changed.connect(lambda d, s=stage: self._mark_tab(s, d))
-            self.forms[stage] = form
-            page = form
-            if stage == 'contacts':
-                # the Hall / Ring the current values produce, beside the form
-                self.device_preview = DevicePreview()
-                page = QSplitter(Qt.Orientation.Horizontal)
-                page.addWidget(form)
-                page.addWidget(self.device_preview)
-                page.setSizes([560, 760])
-                form.edited.connect(self._update_device_preview)
-                form.dirty_changed.connect(self._update_device_preview)
-            self.stage_tabs.addTab(page, label)
-        v.addWidget(self.stage_tabs, 1)
-        v.addWidget(self.help_view)
-
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.addWidget(self.form, 1)
+        lv.addWidget(self.help_view)
         buttons = QHBoxLayout()
-        self.status = QLabel()
-        buttons.addWidget(self.status, 1)
-        self.revert_btn = QPushButton('Revert')
-        self.revert_btn.clicked.connect(self.revert)
-        self.save_btn = QPushButton('Save changes')
-        self.save_btn.setStyleSheet('font-weight: bold')
-        self.save_btn.clicked.connect(self.save)
-        self.save_as_btn = QPushButton('Save as new profile…')
-        self.save_as_btn.clicked.connect(self.save_as_new_profile)
-        self.import_btn = QPushButton('Import stage config…')
-        self.import_btn.setToolTip("Load another config file of the stage shown into this form, as unsaved "
-                                   "edits; Save changes then writes them into the profile's file.")
+        self.import_btn = QPushButton('Import…')
+        self.import_btn.setToolTip(f"Load another {self.label} config file into this form, as unsaved edits; "
+                                   "Save then writes them into the profile's file.")
         self.import_btn.clicked.connect(self._import_dialog)
-        self.export_btn = QPushButton('Export stage config…')
-        self.export_btn.setToolTip('Write the stage shown, with every value on screen (saved or not), '
-                                   'to a new JSON file.')
+        self.export_btn = QPushButton('Export…')
+        self.export_btn.setToolTip('Write every value on screen (saved or not) to a new JSON file.')
         self.export_btn.clicked.connect(self._export_dialog)
-        self.export_profile_btn = QPushButton('Export profile…')
-        self.export_profile_btn.setToolTip('Write the top-level profile and its three stage configs '
-                                           '(values on screen) into a folder.')
-        self.export_profile_btn.clicked.connect(self._export_profile_dialog)
-        for b in (self.import_btn, self.export_btn, self.export_profile_btn):
+        self.revert_btn = QPushButton('Revert')
+        self.revert_btn.clicked.connect(self.form.revert)
+        self.save_btn = QPushButton('Save')
+        self.save_btn.setStyleSheet('font-weight: bold')
+        self.save_btn.setToolTip("Save the changed values into the profile's file (comments and layout kept).")
+        self.save_btn.clicked.connect(self.save)
+        for b in (self.import_btn, self.export_btn):
             buttons.addWidget(b)
-        buttons.addSpacing(16)
-        for b in (self.revert_btn, self.save_btn, self.save_as_btn):
+        buttons.addStretch(1)
+        for b in (self.revert_btn, self.save_btn):
             buttons.addWidget(b)
-        v.addLayout(buttons)
+        lv.addLayout(buttons)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        lv.addWidget(self.status)
+        self.split.addWidget(left)
+        v.addWidget(self.split, 1)
+        self.tool: QWidget | None = None
 
-        self.filter_edit.textChanged.connect(self._apply_filter)
-        self.advanced_check.toggled.connect(self._apply_filter)
-        self._apply_filter()
+        self.filter_edit.textChanged.connect(self.apply_filter)
+        self.advanced_check.toggled.connect(self.apply_filter)
+        self._on_dirty(False)
 
-    def _apply_filter(self) -> None:
-        for f in self.forms.values():
-            f.apply_filter(self.advanced_check.isChecked(), self.filter_edit.text())
+    def set_tool(self, widget: QWidget, sizes: tuple[int, int] = (480, 920)) -> None:
+        self.tool = widget
+        self.split.addWidget(widget)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes(list(sizes))
 
-    def _mark_tab(self, stage: str, dirty: bool) -> None:
-        i = list(self.forms).index(stage)
-        self.stage_tabs.setTabText(i, STAGES[stage][2] + (' •' if dirty else ''))
-        any_dirty = self.is_dirty()
-        self.save_btn.setEnabled(any_dirty)
-        self.revert_btn.setEnabled(any_dirty)
-        self.status.setText('Unsaved changes' if any_dirty else '')
+    def apply_filter(self, *_) -> None:
+        self.form.apply_filter(self.advanced_check.isChecked(), self.filter_edit.text())
+
+    def _on_dirty(self, dirty: bool) -> None:
+        self.save_btn.setEnabled(dirty)
+        self.revert_btn.setEnabled(dirty)
+        if dirty:
+            self.status.setText('Unsaved changes')
+        elif self.status.text() == 'Unsaved changes':
+            self.status.setText('')
+        self.dirty_changed.emit(dirty)
 
     def is_dirty(self) -> bool:
-        return any(f.changes() for f in self.forms.values() if f.loaded is not None)
+        return self.form.loaded is not None and bool(self.form.changes())
 
     def set_profile(self, profile: Profile | None) -> None:
-        self.profile = profile
+        self.status.setText('')
         if profile is None:
             self.title.setText('No profile')
             return
-        self.title.setText(f"Profile: {profile.name}")
-        for stage, form in self.forms.items():
-            try:
-                form.load(profile.stage_configs[stage])
-            except Exception as e:  # noqa: BLE001
-                form.file_label.setText(f"<span style='color:#c62828'>Cannot load "
-                                        f"{profile.stage_configs[stage]}: {e}</span>")
-        self._update_device_preview(first=True)
-        self._apply_filter()
+        self.title.setText(f'{self.label} config of profile {profile.name}')
+        try:
+            self.form.load(profile.stage_configs[self.stage])
+        except Exception as e:  # noqa: BLE001
+            self.form.file_label.setText(f"<span style='color:#c62828'>Cannot load "
+                                         f"{profile.stage_configs[self.stage]}: {e}</span>")
+        self.apply_filter()
 
-    def _update_device_preview(self, *_, first: bool = False) -> None:
-        form = self.forms['contacts']
-        if self.device_preview is not None and form.loaded is not None:
-            self.device_preview.set_config(form.current_config(), first=first)
-
-    def save(self) -> bool:
-        saved = []
-        for stage, form in self.forms.items():
-            try:
-                n = form.save()
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, 'Not saved', f"{STAGES[stage][2]}: {e}")
-                return False
-            if n:
-                saved.append(f"{STAGES[stage][2]} ({n} value{'s' if n > 1 else ''})")
-        self.status.setText('Saved: ' + ', '.join(saved) if saved else 'Nothing to save')
-        return True
-
-    def revert(self) -> None:
-        for f in self.forms.values():
-            f.revert()
-
-    def current_stage(self) -> str:
-        return list(self.forms)[self.stage_tabs.currentIndex()]
+    def save(self) -> int | None:
+        """Number of values saved, or None if the save failed."""
+        changes = self.form.changes() if self.form.loaded is not None else {}
+        try:
+            n = self.form.save()
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, 'Not saved', f'{self.label}: {e}')
+            return None
+        if n:
+            shown = ', '.join(sorted(changes)[:6]) + (' …' if len(changes) > 6 else '')
+            self.status.setText(f"<span style='color:#2e7d32'>Saved {n} value(s) to {self.form.path.name}: "
+                                f"{shown}</span>")
+            self.status.setToolTip('\n'.join(f'{k} = {v}' for k, v in sorted(changes.items())))
+        return n
 
     def _import_dialog(self) -> None:
-        stage = self.current_stage()
-        form = self.forms[stage]
+        form = self.form
         if form.loaded is None:
             return
         start = str(form.path.parent if form.path else REPO)
-        p, _ = QFileDialog.getOpenFileName(self, f'Import {STAGES[stage][2]} config', start, 'JSON (*.json)')
+        p, _ = QFileDialog.getOpenFileName(self, f'Import {self.label} config', start, 'JSON (*.json)')
         if not p:
             return
         try:
             n = form.import_file(Path(p))
         except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, 'Not imported', f'{Path(p).name} is not a valid {STAGES[stage][2]} '
-                                f'config:\n{e}')
+            QMessageBox.warning(self, 'Not imported', f'{Path(p).name} is not a valid {self.label} config:\n{e}')
             return
-        self.status.setText(f'Imported {Path(p).name} into {STAGES[stage][2]}: {n} value(s) differ from '
-                            f'{form.path.name} (unsaved; Save changes to keep them)')
+        self.status.setText(f'Imported {Path(p).name}: {n} value(s) differ from {form.path.name} '
+                            '(unsaved; Save to keep them)')
 
     def _export_dialog(self) -> None:
-        stage = self.current_stage()
-        form = self.forms[stage]
+        form = self.form
         if form.loaded is None:
             return
         start = str((form.path.parent if form.path else REPO) / f'{form.path.stem}_export.json')
-        p, _ = QFileDialog.getSaveFileName(self, f'Export {STAGES[stage][2]} config', start, 'JSON (*.json)')
+        p, _ = QFileDialog.getSaveFileName(self, f'Export {self.label} config', start, 'JSON (*.json)')
         if not p:
             return
         if form.path is not None and Path(p).resolve() == form.path.resolve():
-            QMessageBox.warning(self, 'Not exported', "That is the profile's own file: use Save changes, "
+            QMessageBox.warning(self, 'Not exported', "That is the profile's own file: use Save, "
                                 "which keeps its comments.")
             return
         form.export_file(Path(p))
-        self.status.setText(f'Exported {STAGES[stage][2]} to {p}')
+        self.status.setText(f'Exported to {p}')
+
+
+class StageConfigs(QObject):
+    """The profile's three stage pages, and what acts on all of them: save /
+    revert everything, export the profile, save it as a new profile."""
+
+    profiles_changed = Signal(object)   # path of a newly created profile
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.profile: Profile | None = None
+        self.pages: dict[str, StagePage] = {s: StagePage(s) for s in STAGES}
+        self.forms: dict[str, StageForm] = {s: p.form for s, p in self.pages.items()}
+        # the Hall / Ring the current contact values produce, beside the form
+        self.device_preview = DevicePreview()
+        self.pages['contacts'].set_tool(self.device_preview, (560, 760))
+        form = self.forms['contacts']
+        form.edited.connect(self._update_device_preview)
+        form.dirty_changed.connect(self._update_device_preview)
+
+    def _parent_widget(self) -> QWidget | None:
+        p = self.parent()
+        return p if isinstance(p, QWidget) else None
+
+    def is_dirty(self) -> bool:
+        return any(p.is_dirty() for p in self.pages.values())
+
+    def dirty_stages(self) -> list[str]:
+        return [p.label for p in self.pages.values() if p.is_dirty()]
+
+    def set_profile(self, profile: Profile | None) -> None:
+        self.profile = profile
+        for page in self.pages.values():
+            page.set_profile(profile)
+        self._update_device_preview(first=True)
+
+    def _update_device_preview(self, *_, first: bool = False) -> None:
+        form = self.forms['contacts']
+        if form.loaded is not None:
+            self.device_preview.set_config(form.current_config(), first=first)
+
+    def save(self) -> bool:
+        return all(page.save() is not None for page in self.pages.values())
+
+    def revert(self) -> None:
+        for f in self.forms.values():
+            f.revert()
 
     def export_profile(self, folder: Path, name: str) -> Path:
         """Write <name>.json (top level) + <name>_<stage>.json into folder,
@@ -490,34 +521,36 @@ class ConfigTab(QWidget):
         path.write_text(json.dumps(top, indent=2) + '\n', encoding='utf-8')
         return path
 
-    def _export_profile_dialog(self) -> None:
+    def export_profile_dialog(self) -> Path | None:
         if self.profile is None:
-            return
-        d = QFileDialog.getExistingDirectory(self, 'Export profile into folder', str(REPO))
+            return None
+        w = self._parent_widget()
+        d = QFileDialog.getExistingDirectory(w, 'Export profile into folder', str(REPO))
         if not d:
-            return
-        name, ok = QInputDialog.getText(self, 'Export profile', 'File name prefix:', text=self.profile.name)
+            return None
+        name, ok = QInputDialog.getText(w, 'Export profile', 'File name prefix:', text=self.profile.name)
         if not ok or not name.strip():
-            return
+            return None
         path = self.export_profile(Path(d), name.strip())
-        self.status.setText(f'Exported profile to {path} (open it in the Run tab with Open…)')
+        QMessageBox.information(w, 'Profile exported', f'Wrote {path}\nand its three stage configs.\n\n'
+                                'Open it later with Open… next to Profile.')
+        return path
 
     def save_as_new_profile(self) -> None:
         if self.profile is None:
             return
-        name, ok = QInputDialog.getText(self, 'New profile', 'Name (e.g. a chip codename):')
+        w = self._parent_widget()
+        name, ok = QInputDialog.getText(w, 'New profile', 'Name (e.g. a chip codename):')
         name = name.strip()
         if not ok or not name:
             return
         try:
             new_path = create_profile_copy(self.profile, name, {s: f.changes() for s, f in self.forms.items()})
         except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, 'Not created', str(e))
+            QMessageBox.warning(w, 'Not created', str(e))
             return
         # the edits went into the copy; the original files stay as they were
-        for f in self.forms.values():
-            f.revert()
-        self.status.setText(f'Created profile {name}')
+        self.revert()
         self.profiles_changed.emit(new_path)
 
 
