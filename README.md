@@ -258,24 +258,76 @@ The template CIF (`template_cif_path`) is drawn under the grid in its CleWin
 layer colours; each layer can be hidden, and **Grid IDs** hides the ID
 labels. Its own marker labels should sit on the computed grid IDs.
 
-- **Load grid mask…** shows any other CIF instead. **Use as profile
+- **Load template CIF…** shows any other CIF instead. **Use as profile
   template** saves it as `template_cif_path` in the grid-prep config (only
   that value changes; if the form has unsaved edits it becomes one more of
   them); **Back to profile's template** returns.
-- **Convert grid image to mask…** turns an image of the grid (photo, scan,
-  screenshot) into a CIF mask. It thresholds the image (Otsu, or a manual
-  threshold; **Invert** for dark features), keeps the outer outlines of the
-  regions larger than *Min area* and simplifies them, then places them on the
-  chip with a scale in µm/px (**Fit to chip width** uses the template's chip
-  width) and the chip position of the image centre. The preview shows the
-  polygons in red. The saved CIF uses the pipeline's units and opens in
-  CleWin. After saving, the GUI asks whether to make it the profile's
-  `template_cif_path` (same as **Use as profile template**). The mask is a
-  CIF, not a binary image, because the pipeline's grid template is a CIF
-  layout: grid prep splices every flake's CIF into it, and contact
-  placement reads the chip bounds from it.
+- **Make marker template…** makes a new crosshair template for marker
+  detection, for a grid whose markers look different from
+  `crosshair_template.png` (see below).
 
-![Convert grid image to mask](docs/images/gui_grid_mask.png)
+#### Making a marker template
+
+Grid prep finds the two crosshair markers in each image partly by
+correlating a template image of one marker with a binary mask of the image
+(the marker bright, the substrate dark). The template is a single-channel PNG
+in `grid_preperation/`, marker white on black, like `crosshair_template.png`
+and `TaS2005_marker_template.png`; `marker_template_path` names it (relative
+to `grid_preperation/`). The correlation is **not scale-invariant**: the
+template is compared pixel for pixel, so its marker must have the size, in
+pixels, that markers have in the dataset's images.
+
+![Make marker template: a TS34001 marker cut from BB.png](docs/images/gui_marker_template.png)
+
+1. **Image.** Best: one of the dataset's own flake images (the same camera,
+   objective, binning and image size the pipeline will see). Then the
+   template is already at the right pixel size and step 3 is not needed.
+   Use an image where the marker is whole, in focus and not covered by a
+   flake.
+2. **Mask.** The marker must show green (white in the template) and the
+   substrate not. The default, Otsu on brightness, is the mask the pipeline
+   itself builds (`markers._otsu_v_mask`); a manual threshold, **Invert**
+   (dark markers) and **Blur** are there for odd images. **Remove specks**
+   drops tiny regions.
+3. **Crop.** Drag a rectangle around **one** marker: the whole cross,
+   all arms included, with a small margin. **Drop regions the rectangle
+   cuts** (on by default) removes letters and neighbouring dots that cross
+   the edge, and keeps arms that are separate from the core. If an arm is
+   cut, it is dropped too. A template that is only a core matches every grid
+   dot, so the dialog reports what it dropped.
+4. **Scale**, only for an image taken at another magnification or with
+   another camera. Adjacent markers (AA → AB) are always `grid_pitch_um`
+   apart, so the factor is
+
+   *factor = marker spacing in the dataset's images (px) ÷ marker spacing in
+   this image (px)*
+
+   **Measure here** and **Measure in a dataset image…** take each spacing
+   from two clicks on the centres of horizontally adjacent markers. The
+   template is resized by the factor and made binary again. Only the pixel
+   size matters, not the image's size or aspect ratio: a 4:3 photo and a
+   16:9 screenshot are fine as long as the factor is right. For non-square
+   pixels (a stretched screenshot), untick **square pixels** and give the Y
+   factor separately: vertical spacing ratio, from vertically adjacent
+   markers. The image must be upright like the dataset's images (no
+   rotation is applied).
+5. **Check.** The preview shows the template with the core the pipeline
+   will measure in it (red +; it is reported as the marker position) and the
+   template centre (grey +). If no core is found, the core is too small
+   after scaling (it has to survive a 9 px erosion) or the mask is wrong.
+   **Test on a dataset image…** runs grid prep's marker detection with the
+   new template on an image you choose and shows both markers, their
+   spacing and the best whole-template correlation (it has to reach
+   `crosshair_whole_match_threshold`).
+6. **Save template…** writes the PNG (by default
+   `grid_preperation/<profile>_marker_template.png`); the GUI then asks to
+   set `marker_template_path` to it in the profile's grid-prep config.
+
+On TS34001, a template cut from `BB.png` this way finds the markers on the
+same 46 of 47 images as `crosshair_template.png`, at the same positions on
+45; on `AR.png` it picks the right left-hand marker where the shipped
+template picks a wrong blob. The same crop cut from a half-size copy of the
+image and rescaled ×2 gives the same result.
 
 ### Contact placement tab
 

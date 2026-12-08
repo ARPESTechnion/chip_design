@@ -10,8 +10,9 @@ profile's configs (no image overlay; that is CleWin's job).
   and the contact keep-out margin (chip_border_margin_um);
 - the crosshair template with its measured core offset (markers._template_core_offset);
 - the template CIF itself (the profile's template_cif_path, or any CIF
-  loaded with "Load grid mask…"), per layer in its CleWin colours; an
-  image of a grid can be converted to such a mask (grid_mask_dialog);
+  loaded with "Load template CIF…"), per layer in its CleWin colours;
+- "Make marker template…" (marker_template_dialog) cuts a new crosshair
+  template PNG for marker detection out of an image of the grid;
 - hover = grid ID + absolute coordinate; the rightmost column is flagged,
   since an image named there has no right-hand marker (default pair
   direction col+1) and fails calibration.
@@ -128,11 +129,13 @@ def layer_path(layer) -> QPainterPath:
 
 class ChipGridTab(QWidget):
     use_template_requested = Signal(object)   # path of a CIF to make the profile's template
+    marker_template_requested = Signal(object)   # path of a PNG to make the profile's marker template
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.profile: Profile | None = None
-        self.mask_path: Path | None = None        # a CIF loaded with "Load grid mask…" (else the template)
+        self.mask_path: Path | None = None        # a CIF loaded with "Load template CIF…" (else the template)
+        self.image_folder: Path | None = None     # the Run tab's input folder (the dataset's images)
         self.drawing: CifDrawing | None = None
         self._cif_cache: dict = {}
         self._paths: dict = {}
@@ -169,13 +172,14 @@ class ChipGridTab(QWidget):
         self.show_ids.toggled.connect(self._redraw)
         tools.addWidget(self.show_ids)
         tools.addStretch(1)
-        load = QPushButton('Load grid mask…')
-        load.setToolTip('Show any CIF mask (e.g. a different chip template) under the grid.')
+        load = QPushButton('Load template CIF…')
+        load.setToolTip('Show another chip template CIF under the grid.')
         load.clicked.connect(self._load_mask_dialog)
         tools.addWidget(load)
-        conv = QPushButton('Convert grid image to mask…')
-        conv.setToolTip('Threshold an image of the grid into polygons and save them as a CIF mask.')
-        conv.clicked.connect(self._convert_image)
+        conv = QPushButton('Make marker template…')
+        conv.setToolTip("Cut a new crosshair template (binary PNG, like crosshair_template.png) for marker "
+                        "detection out of an image of this grid.")
+        conv.clicked.connect(self._make_marker_template)
         tools.addWidget(conv)
         v.addLayout(tools)
         self._window: QDialog | None = None
@@ -200,7 +204,7 @@ class ChipGridTab(QWidget):
         self.info.setWordWrap(True)
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         sv.addWidget(self.info)
-        sv.addWidget(QLabel('<b>Mask layers</b>'))
+        sv.addWidget(QLabel('<b>Template CIF layers</b>'))
         self.mask_label = QLabel()
         self.mask_label.setWordWrap(True)
         sv.addWidget(self.mask_label)
@@ -293,19 +297,18 @@ class ChipGridTab(QWidget):
 
     def _load_mask_dialog(self) -> None:
         start = str((self.mask_path or self.template_path() or REPO).parent)
-        p, _ = QFileDialog.getOpenFileName(self, 'Grid mask (CIF)', start, 'CIF (*.cif);;All files (*)')
+        p, _ = QFileDialog.getOpenFileName(self, 'Chip template (CIF)', start, 'CIF (*.cif);;All files (*)')
         if p:
             self.load_mask(Path(p))
 
-    def _convert_image(self) -> None:
-        from .grid_mask_dialog import GridImageToMaskDialog
-        dlg = GridImageToMaskDialog(self, self.bounds, self.grid_cfg)
-        if dlg.exec() and dlg.saved_path is not None:
-            self.load_mask(dlg.saved_path)
-            # a mask made here is meant for this profile: offer it as the template
-            # right away (the main window asks before saving it into the config)
-            if self.profile is not None:
-                self.use_template_requested.emit(dlg.saved_path)
+    def _make_marker_template(self) -> None:
+        from .marker_template_dialog import MarkerTemplateDialog
+        name = f'{self.profile.name}_marker_template.png' if self.profile else 'marker_template.png'
+        det = self.profile.detection_config if self.profile else None
+        dlg = MarkerTemplateDialog(self, self.grid_cfg, det, self.image_folder, name=name)
+        if dlg.exec() and dlg.saved_path is not None and self.profile is not None:
+            # made for this profile: the main window offers to set marker_template_path
+            self.marker_template_requested.emit(dlg.saved_path)
 
     def _load_drawing(self) -> None:
         path = self.mask_path or self.template_path()
@@ -564,9 +567,9 @@ class ChipGridTab(QWidget):
         tpl = self.template_path()
         shown = self.mask_path or tpl
         if self.drawing is None:
-            self.mask_label.setText(f"<span style='color:#c62828'>Mask: {self.drawing_error}</span>")
+            self.mask_label.setText(f"<span style='color:#c62828'>Template CIF: {self.drawing_error}</span>")
         else:
-            src = 'the profile\'s template' if self.mask_path is None else 'loaded mask (not the profile\'s template)'
+            src = 'the profile\'s template' if self.mask_path is None else 'loaded CIF (not the profile\'s template)'
             b = self.drawing.bounds
             ext = f', extent X {b[0]:g} … {b[2]:g}, Y {b[1]:g} … {b[3]:g} µm' if b else ''
             self.mask_label.setText(f'<code>{shown.name}</code> — {src}{ext}')

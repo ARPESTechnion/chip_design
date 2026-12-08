@@ -233,24 +233,32 @@ def _template_core_offset(config: CifExportConfig) -> tuple[float, float]:
     """
     template_path = _resolve_template_path(config)
     if template_path not in _template_core_offset_cache:
-        template = _load_template(config).astype(np.uint8)
-        th, tw = template.shape
-        erode_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-        eroded = cv2.erode(template, erode_kernel)
-        n_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(eroded, connectivity=8)
-        best = None
-        for i in range(1, n_labels):
-            if stats[i, cv2.CC_STAT_AREA] < 50:
-                continue
-            w, h = stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]
-            aspect = max(w, h) / max(1, min(w, h))
-            cx, cy = centroids[i]
-            if best is None or aspect < best[0]:
-                best = (aspect, cx, cy)
-        if best is None:
+        offset = template_core_offset_of(_load_template(config).astype(np.uint8))
+        if offset is None:
             raise RuntimeError(f"{template_path.name}: no plausible core component found")
-        _template_core_offset_cache[template_path] = (float(best[1]), float(best[2]))
+        _template_core_offset_cache[template_path] = offset
     return _template_core_offset_cache[template_path]
+
+
+def template_core_offset_of(template: np.ndarray) -> tuple[float, float] | None:
+    """The measurement behind _template_core_offset, on a template array
+    (uint8, marker white on black): the centroid of the most square
+    component (>= 50 px) left after a 9x9 erosion, or None if nothing
+    survives -- a template without a solid core the pipeline can use.
+    Also used by the GUI's marker-template maker to preview a new template."""
+    erode_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    eroded = cv2.erode(template, erode_kernel)
+    n_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(eroded, connectivity=8)
+    best = None
+    for i in range(1, n_labels):
+        if stats[i, cv2.CC_STAT_AREA] < 50:
+            continue
+        w, h = stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]
+        aspect = max(w, h) / max(1, min(w, h))
+        cx, cy = centroids[i]
+        if best is None or aspect < best[0]:
+            best = (aspect, cx, cy)
+    return None if best is None else (float(best[1]), float(best[2]))
 
 
 def _non_substrate_mask(

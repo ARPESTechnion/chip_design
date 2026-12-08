@@ -80,7 +80,7 @@ FIELD_META: dict[str, dict] = {
     'grid.crosshair_use_otsu_mask': {'advanced': True},
     'grid.crosshair_use_arm_triangulation': {'advanced': False},
     'grid.non_substrate_mask_open_px': {'advanced': False, 'unit': 'px'},
-    'grid.marker_template_path': {'advanced': False, 'path': 'file'},
+    'grid.marker_template_path': {'advanced': False, 'path': 'file', 'path_base': 'grid_preperation'},
     'grid.crosshair_core_min_area': {'advanced': True, 'unit': 'px²'},
     'grid.crosshair_core_max_area': {'advanced': True, 'unit': 'px²'},
     'grid.crosshair_core_min_extent': {'advanced': True},

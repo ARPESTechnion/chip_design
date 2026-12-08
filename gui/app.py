@@ -61,14 +61,14 @@ class MainWindow(QMainWindow):
         self.configs.profiles_changed.connect(self.run_tab.select_profile)
         self.run_tab.save_as_btn.clicked.connect(self.configs.save_as_new_profile)
         self.run_tab.export_profile_btn.clicked.connect(self.configs.export_profile_dialog)
-        self.run_tab.input_edit.editingFinished.connect(
-            lambda: self.detect_tab.set_image_folder(self.run_tab._paths()[0]))
+        self.run_tab.input_edit.editingFinished.connect(self._input_folder_changed)
         # results and history
         self.run_tab.run_finished.connect(lambda out: self.results_tab.load(Path(out)))
         self.run_tab.history_changed.connect(self.history_tab.refresh)
         self.results_tab.rerun_requested.connect(self._rerun)
         self.history_tab.open_requested.connect(self._open_results)
         self.chip_tab.use_template_requested.connect(self.use_template)
+        self.chip_tab.marker_template_requested.connect(self.use_marker_template)
         # the chip view follows the grid-prep / contacts forms live (unsaved edits included)
         for stage in ('grid', 'contacts'):
             form = self.configs.forms[stage]
@@ -105,35 +105,60 @@ class MainWindow(QMainWindow):
         self.configs.set_profile(profile)
         self.detect_tab.set_profile(profile, self.run_tab._paths()[0])
         self.chip_tab.set_profile(profile)
+        self.chip_tab.image_folder = self.run_tab._paths()[0]
+
+    def _input_folder_changed(self) -> None:
+        folder = self.run_tab._paths()[0]
+        self.detect_tab.set_image_folder(folder)
+        self.chip_tab.image_folder = folder
 
     def use_template(self, path, confirm: bool = True) -> bool:
         """Make a CIF the profile's template_cif_path (Chip & Grid's "Use as
-        profile template"). Saved straight into the grid-prep config file
-        (merge-save) unless that form has unsaved edits: then it becomes one
-        more edit there, saved with the rest."""
-        form = self.configs.forms['grid']
-        if path is None or form.path is None:
+        profile template")."""
+        if path is None:
             return False
         path = Path(path).resolve()
         try:
             value = path.relative_to(REPO).as_posix()
         except ValueError:
             value = str(path)
-        editor = form.rows['template_cif_path'].editor
+        if not self._set_grid_value(
+                'template_cif_path', value, 'Use as profile template',
+                "The grid prep stage splices every image's CIF into this template, and contacts read the chip "
+                "bounds from it.", confirm):
+            return False
+        self.chip_tab.load_mask(None)
+        return True
+
+    def use_marker_template(self, path, confirm: bool = True) -> bool:
+        """Make a PNG made with "Make marker template…" the profile's
+        marker_template_path (relative to grid_preperation/, where the
+        pipeline looks for it)."""
+        from .marker_template_dialog import config_value
+        if path is None:
+            return False
+        return self._set_grid_value(
+            'marker_template_path', config_value(Path(path)), 'Use the new marker template',
+            'Marker detection in grid prep will match this template on every image of the profile.', confirm)
+
+    def _set_grid_value(self, key: str, value: str, title: str, why: str, confirm: bool = True) -> bool:
+        """Set one grid-prep value. Saved straight into the config file
+        (merge-save) unless that form has unsaved edits: then it becomes one
+        more edit there, saved with the rest."""
+        form = self.configs.forms['grid']
+        if form.path is None:
+            return False
         if form.changes():
-            editor.set_value(value)
-            QMessageBox.information(self, 'Template set', f"template_cif_path = {value}\n\nSet in the form on the left, "
-                                    "together with your other unsaved edits there: Save to keep it.")
+            form.rows[key].editor.set_value(value)
+            QMessageBox.information(self, title, f"{key} = {value}\n\nSet in the grid-prep form, together with "
+                                    "your other unsaved edits there: Save to keep it.")
             return True
         if confirm and QMessageBox.question(
-                self, 'Use as profile template',
-                f"Save template_cif_path = {value}\ninto {form.path.name}?\n\nThe grid prep stage splices "
-                "every image's CIF into this template, and contacts read the chip bounds from it."
+                self, title, f"Save {key} = {value}\ninto {form.path.name}?\n\n{why}"
         ) != QMessageBox.StandardButton.Yes:
             return False
-        merge_save(form.path, {'template_cif_path': value}, validate=form.cls.load)
+        merge_save(form.path, {key: value}, validate=form.cls.load)
         form.load(form.path)
-        self.chip_tab.load_mask(None)
         self._refresh_chip()
         return True
 

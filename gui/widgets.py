@@ -151,6 +151,9 @@ class TextEditor(Editor):
         self.edit.textChanged.connect(self.changed)
         h.addWidget(self.edit, 1)
         self.kind = spec.meta.get('path')
+        # folder (repo-relative) that relative values are resolved against: the
+        # repo root for most paths, grid_preperation/ for marker_template_path
+        self.base = REPO / spec.meta.get('path_base', '')
         self.optional = spec.optional  # empty text = None (shown as an empty box)
         if self.optional:
             self.edit.setPlaceholderText('(none)')
@@ -160,15 +163,15 @@ class TextEditor(Editor):
             h.addWidget(b)
 
     def _browse(self) -> None:
-        start = self.edit.text() or str(REPO)
-        start = start if Path(start).is_absolute() else str(REPO / start)
+        start = self.edit.text() or str(self.base)
+        start = start if Path(start).is_absolute() else str(self.base / start)
         if self.kind == 'dir':
             p = QFileDialog.getExistingDirectory(self, 'Choose folder', start)
         else:
             p, _ = QFileDialog.getOpenFileName(self, 'Choose file', start)
         if p:
-            try:  # keep repo-relative paths relative, like the hand-written configs
-                p = str(Path(p).resolve().relative_to(REPO)).replace('\\', '/')
+            try:  # keep relative paths relative, like the hand-written configs
+                p = str(Path(p).resolve().relative_to(self.base.resolve())).replace('\\', '/')
             except ValueError:
                 pass
             self.edit.setText(p)

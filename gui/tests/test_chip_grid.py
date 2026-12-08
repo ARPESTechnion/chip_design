@@ -102,42 +102,20 @@ class TestTemplateMask(unittest.TestCase):
         tab.load_mask(mask)
         self.assertEqual(set(tab.layer_items), {'L7'})
         self.assertTrue(tab.use_btn.isEnabled())
-        self.assertIn('loaded mask', tab.mask_label.text())
+        self.assertIn('loaded CIF', tab.mask_label.text())
         tab.load_mask(None)
         self.assertIn('L0', tab.layer_items)
 
     def _mask_cif(self) -> Path:
-        """A synthetic grid image (bright squares on dark) converted to CIF."""
-        import cv2
-        import numpy as np
-        from gui.grid_mask_dialog import GridImageToMaskDialog
-        img = np.full((300, 400), 30, np.uint8)
-        for y in range(50, 300, 100):
-            for x in range(50, 400, 100):
-                img[y - 10:y + 10, x - 10:x + 10] = 220
-        path = self.tmp / 'grid.png'
-        cv2.imwrite(str(path), img)
-        dlg = GridImageToMaskDialog(None, (-2000.0, -1500.0, 2000.0, 1500.0), None, path)
-        self.assertEqual(len(dlg.polys), 12)
-        self.assertAlmostEqual(dlg.scale.value(), 10.0)   # fit to chip width: 4000 um / 400 px
-        dlg.layer.setValue(7)
+        """A small hand-written CleWin-style CIF: 12 boxes of 200 um on layer L7."""
+        lines = ['(Layer names);', 'L L7; (CleWin: 7 L007/0f60e060 0f60e060);', 'DS1 1 10;', '9 MainSymbol;', 'L L7;']
+        for x in (-1500, -500, 500, 1500):
+            for y in (-1000, 0, 1000):
+                lines.append(f'B 200000 200000 {x * 1000} {y * 1000};')   # DS1 1 10 -> 0.001 um / unit
+        lines += ['DF;', 'C 1;', 'E']
         out = self.tmp / 'grid_mask.cif'
-        self.assertEqual(dlg.save_to(out), 12)
-        dlg.invert.setChecked(True)
-        dlg.update_preview()
-        self.assertEqual(len(dlg.polys), 1)               # inverted: one background region
+        out.write_text('\n'.join(lines) + '\n')
         return out
-
-    def test_mask_cif_geometry(self):
-        from contact_placement.cif_export import chip_bounds_from_cif
-        from gui.services.cif_view import read_cif
-        out = self._mask_cif()
-        # squares at px 40..60 (centre 200, 150) -> um (x - 200) * 10, -(y - 150) * 10
-        # outlines run through boundary pixel centres: within one pixel (10 um) of the edges
-        for got, want in zip(chip_bounds_from_cif(out), (-1600.0, -1100.0, 1600.0, 1100.0)):
-            self.assertLessEqual(abs(got - want), 10.0)
-        d = read_cif(out)
-        self.assertEqual(len(d.layers['L7'].polygons), 12)
 
     def test_use_as_profile_template(self):
         import json
