@@ -302,6 +302,10 @@ class ChipGridTab(QWidget):
         dlg = GridImageToMaskDialog(self, self.bounds, self.grid_cfg)
         if dlg.exec() and dlg.saved_path is not None:
             self.load_mask(dlg.saved_path)
+            # a mask made here is meant for this profile: offer it as the template
+            # right away (the main window asks before saving it into the config)
+            if self.profile is not None:
+                self.use_template_requested.emit(dlg.saved_path)
 
     def _load_drawing(self) -> None:
         path = self.mask_path or self.template_path()

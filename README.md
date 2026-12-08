@@ -269,7 +269,11 @@ labels. Its own marker labels should sit on the computed grid IDs.
   chip with a scale in µm/px (**Fit to chip width** uses the template's chip
   width) and the chip position of the image centre. The preview shows the
   polygons in red. The saved CIF uses the pipeline's units and opens in
-  CleWin.
+  CleWin. After saving, the GUI asks whether to make it the profile's
+  `template_cif_path` (same as **Use as profile template**). The mask is a
+  CIF, not a binary image, because the pipeline's grid template is a CIF
+  layout: grid prep splices every flake's CIF into it, and contact
+  placement reads the chip bounds from it.
 
 ![Convert grid image to mask](docs/images/gui_grid_mask.png)
 
