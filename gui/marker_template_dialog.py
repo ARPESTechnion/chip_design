@@ -2,14 +2,18 @@
 "Make marker template…": cut a new crosshair template for grid prep's
 marker detection out of an image of the grid.
 
+Four steps: load the full image, select one marker, threshold the
+selection alone (Otsu over the selected pixels), then scale, test and save.
+
 The result has the same format as grid_preperation/crosshair_template.png
 and TaS2005_marker_template.png: a single-channel PNG, marker white (255)
 on black (0). Grid prep correlates it, pixel for pixel and without any
 rescaling, against a binary mask of each image (markers._find_whole_template_candidates),
 so the template must be:
 
-- the marker as the pipeline's mask sees it: white where the marker is
-  brighter than the substrate (markers._otsu_v_mask, Otsu on HSV V);
+- marker white where it is brighter than the substrate, as in the
+  pipeline's mask (markers._otsu_v_mask: Otsu on HSV V; here computed on the
+  selection only);
 - at the pixel scale of the dataset's images. A crop from one of the
   dataset's own images already is; an image at another magnification is
   rescaled by (marker spacing in the dataset's images) / (marker spacing in
@@ -36,7 +40,7 @@ from PySide6.QtGui import QColor, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGraphicsScene,
     QGraphicsView, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QScrollArea,
-    QSlider, QSpinBox, QVBoxLayout, QWidget,
+    QSizePolicy, QSlider, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .image_view import bgr_to_qimage, wheel_factor, zoom_at
@@ -44,20 +48,6 @@ from .services.profiles import REPO
 
 IMAGES = 'Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)'
 TEMPLATE_DIR = REPO / 'grid_preperation'   # where marker_template_path is resolved (markers._TEMPLATE_DIR)
-
-HELP = (
-    "<b>How to make a template</b><ol style='margin-left:-20px'>"
-    "<li>Open an image with the marker in it. Best: one of <i>this dataset's</i> flake images (same camera, "
-    "objective and binning), so the template is already at the right pixel size.</li>"
-    "<li>Check the mask: the marker must be <span style='color:#2e7d32'><b>green</b></span> (white in the template), "
-    "the substrate not. The default (Otsu on brightness) is the mask the pipeline itself uses.</li>"
-    "<li>Drag a rectangle around <b>one</b> marker: the whole cross with its arms and a small margin. Keep "
-    "letters and dots out; whatever the rectangle cuts through is dropped.</li>"
-    "<li>Another magnification? Set the scale in step 3.</li>"
-    "<li><b>Test on a dataset image…</b>, then <b>Save template…</b>.</li></ol>"
-    "Wheel zooms, right-drag pans."
-)
-
 
 def v_channel(bgr: np.ndarray) -> np.ndarray:
     """HSV V, the brightness the pipeline's Otsu mask splits (markers._otsu_v_mask)."""
@@ -77,16 +67,19 @@ def threshold(v: np.ndarray, t: int | None, invert: bool, blur_px: int) -> tuple
     return mask, int(used)
 
 
-def clean(mask: np.ndarray, min_area: int, drop_edge: bool) -> np.ndarray:
-    """Drop white regions smaller than min_area px and, with drop_edge, the
+def clean(mask: np.ndarray, min_area: int, drop_edge: bool, removed=()) -> np.ndarray:
+    """Drop white regions smaller than min_area px; with drop_edge, the
     regions the crop cuts through (letters and neighbours that cross the
-    rectangle). Markers whose arms are separate from the core keep them."""
+    rectangle); and the regions containing any of the removed (x, y) points
+    (clicked away by the user). Markers whose arms are separate from the
+    core keep them."""
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
     h, w = mask.shape
+    gone = {int(labels[py, px]) for px, py in removed if 0 <= px < w and 0 <= py < h}
     keep = []
     for i in range(1, n):
         x, y, bw, bh, area = stats[i]
-        if area < min_area:
+        if area < min_area or i in gone:
             continue
         if drop_edge and (x == 0 or y == 0 or x + bw == w or y + bh == h):
             continue
@@ -107,19 +100,21 @@ def rescale(mask: np.ndarray, fx: float, fy: float) -> np.ndarray:
 
 def make_template(v: np.ndarray, crop: tuple[int, int, int, int], t: int | None = None, invert: bool = False,
                   blur_px: int = 0, min_area: int = 20, drop_edge: bool = False,
-                  fx: float = 1.0, fy: float = 1.0) -> np.ndarray:
-    """The template for crop (x, y, w, h) of brightness image v. Thresholded
-    on the whole image (as the pipeline does on each image), then cropped,
-    cleaned and rescaled."""
-    mask, _ = threshold(v, t, invert, blur_px)
+                  fx: float = 1.0, fy: float = 1.0, removed=()) -> np.ndarray:
+    """The template for crop (x, y, w, h) of brightness image v: the
+    selection alone is thresholded (Otsu over its own pixels when t is None),
+    then cleaned (removed: points in selection px whose regions go) and rescaled."""
     x, y, w, h = crop
-    return rescale(clean(mask[y:y + h, x:x + w], min_area, drop_edge), fx, fy)
+    mask, _ = threshold(v[y:y + h, x:x + w], t, invert, blur_px)
+    return rescale(clean(mask, min_area, drop_edge, removed), fx, fy)
 
 
 class _ImageView(QGraphicsView):
     """Zoomable image. Wheel = zoom, right/middle drag = pan. Left button:
-    drag a crop rectangle, or (measure mode) click two points."""
+    drag a crop rectangle, or (measure mode) click two points, or (neither)
+    click a point."""
     cropped = Signal(QRectF)
+    clicked = Signal(float, float)      # x, y in image px
     measured = Signal(float, float)     # dx, dy in image px
 
     def __init__(self):
@@ -129,6 +124,7 @@ class _ImageView(QGraphicsView):
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setBackgroundBrush(QColor('#202020'))
         self.measuring = False
+        self.selecting = True           # left-drag draws a rectangle
         self._start: QPointF | None = None
         self._pan = None
         self._live = None
@@ -188,6 +184,9 @@ class _ImageView(QGraphicsView):
                     it.setZValue(3)
                 self.set_measuring(False)
                 self.measured.emit(b.x() - a.x(), b.y() - a.y())
+            return
+        if not self.selecting:
+            self.clicked.emit(p.x(), p.y())
             return
         self._start = p
         self._live = self.scene().addRect(QRectF(p, p), QPen(QColor('#00e5ff'), 0))
@@ -253,6 +252,22 @@ class MeasureDialog(QDialog):
         self.ok.setEnabled(True)
 
 
+STEPS = ('Load the image', 'Select the marker', 'Threshold the selection', 'Scale, test and save')
+
+STEP_HELP = (
+    "Open the full image with the marker in it. Best: one of <i>this dataset's</i> flake images (same camera, "
+    "objective and binning): then the template is already at the right pixel size and step 4 needs nothing.",
+    "Drag a rectangle around <b>one</b> marker: the whole cross, all arms included, with a small margin. Wheel "
+    "zooms, right-drag pans; drag again to redo it.",
+    "Only the selected pixels are thresholded: the automatic threshold (Otsu) is computed from their brightness "
+    "alone. The marker must be <span style='color:#2e7d32'><b>green</b></span> (white in the template), the "
+    "substrate not. <b>Click</b> a region that is not part of the marker (a letter, dust) to remove it "
+    "(<span style='color:#c62828'><b>red</b></span>); click it again to bring it back.",
+    "If the image was taken at another magnification or with another camera, rescale it to the dataset's pixel "
+    "size. Then test the template on a dataset image and save it.",
+)
+
+
 class MarkerTemplateDialog(QDialog):
     def __init__(self, parent=None, grid_cfg=None, detection_cfg_path: Path | None = None,
                  dataset_dir: Path | None = None, image: Path | None = None, name: str = 'marker_template.png'):
@@ -269,6 +284,9 @@ class MarkerTemplateDialog(QDialog):
         self.template: np.ndarray | None = None
         self.core: tuple[float, float] | None = None
         self.saved_path: Path | None = None
+        self.removed: list[tuple[int, int]] = []    # clicked-away regions (points in selection px)
+        self.step = 0
+        self._shown_key = None
         self._timer = QTimer(self, singleShot=True, interval=120)
         self._timer.timeout.connect(self.update_preview)
 
@@ -276,12 +294,21 @@ class MarkerTemplateDialog(QDialog):
         left = QWidget()
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 6, 0)
-        intro = QLabel(HELP)
-        intro.setWordWrap(True)
-        lv.addWidget(intro)
+        self.step_labels = []
+        for i, step_name in enumerate(STEPS):
+            lab = QLabel(f'{i + 1}. {step_name}')
+            self.step_labels.append(lab)
+            lv.addWidget(lab)
+        self.step_help = QLabel()
+        self.step_help.setWordWrap(True)
+        self.step_help.setStyleSheet('background: #eef3fb; padding: 6px; border-radius: 3px')
+        lv.addWidget(self.step_help)
+        self.pages = QStackedWidget()
+        lv.addWidget(self.pages)
 
-        g1 = QGroupBox('1. Image')
-        f1 = QFormLayout(g1)
+        # 1. load
+        p1 = QWidget()
+        f1 = QFormLayout(p1)
         row = QHBoxLayout()
         self.path_edit = QLineEdit()
         self.path_edit.setReadOnly(True)
@@ -290,11 +317,23 @@ class MarkerTemplateDialog(QDialog):
         b.clicked.connect(self._browse)
         row.addWidget(b)
         f1.addRow(row)
-        lv.addWidget(g1)
+        self.image_info = QLabel()
+        f1.addRow(self.image_info)
+        self.pages.addWidget(p1)
 
-        g2 = QGroupBox('2. Mask')
-        f2 = QFormLayout(g2)
-        self.otsu = QCheckBox('automatic (Otsu on brightness, as the pipeline)')
+        # 2. select
+        p2 = QWidget()
+        v2 = QVBoxLayout(p2)
+        self.crop_info = QLabel('No area selected yet.')
+        self.crop_info.setWordWrap(True)
+        v2.addWidget(self.crop_info)
+        v2.addStretch(1)
+        self.pages.addWidget(p2)
+
+        # 3. threshold
+        p3 = QWidget()
+        f2 = QFormLayout(p3)
+        self.otsu = QCheckBox('automatic (Otsu on the selection)')
         self.otsu.setChecked(True)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 255)
@@ -319,19 +358,21 @@ class MarkerTemplateDialog(QDialog):
         self.min_area.setRange(0, 1_000_000)
         self.min_area.setValue(20)
         self.min_area.setSuffix(' px²')
-        self.min_area.setToolTip('Inside the crop, drop white specks smaller than this')
+        self.min_area.setToolTip('Drop white specks smaller than this')
         f2.addRow('Remove specks', self.min_area)
         self.drop_edge = QCheckBox('Drop regions the rectangle cuts (letters, neighbours)')
         self.drop_edge.setChecked(True)
-        self.drop_edge.setToolTip('Crop the whole marker with a margin: whatever crosses the rectangle edge is '
-                                  'removed, and the marker (arms included, even if separate) stays.')
+        self.drop_edge.setToolTip('Whatever crosses the rectangle edge is removed; the marker (arms included, even '
+                                  'if separate from the core) stays.')
         f2.addRow(self.drop_edge)
         self.show_mask = QCheckBox('Show the mask instead of the image')
         f2.addRow(self.show_mask)
-        lv.addWidget(g2)
+        self.pages.addWidget(p3)
 
-        g3 = QGroupBox('3. Scale')
-        v3 = QVBoxLayout(g3)
+        # 4. scale, test, save
+        p4 = QWidget()
+        v3 = QVBoxLayout(p4)
+        v3.setContentsMargins(0, 0, 0, 0)
         self.same = QRadioButton('Same scale as the dataset images')
         self.same.setToolTip('A flake image of this dataset (same camera, objective and binning): keep its pixels')
         self.other = QRadioButton('Different magnification or camera: rescale')
@@ -345,7 +386,7 @@ class MarkerTemplateDialog(QDialog):
         f3 = QFormLayout(self.scale_box)
         f3.setContentsMargins(16, 0, 0, 0)
         expl = QLabel('Adjacent markers (AA → AB) are <code>grid_pitch_um</code> apart on every image, so their '
-                      'spacing in px gives the factor: dataset spacing ÷ this image\'s spacing.')
+                      "spacing in px gives the factor: dataset spacing ÷ this image's spacing.")
         expl.setWordWrap(True)
         f3.addRow(expl)
         self.here_px = self._dspin(0, 1e5, 0, ' px')
@@ -373,11 +414,23 @@ class MarkerTemplateDialog(QDialog):
         r.addWidget(self.square)
         f3.addRow('Factor Y', r)
         v3.addWidget(self.scale_box)
-        lv.addWidget(g3)
+        tr = QHBoxLayout()
+        self.test_btn = QPushButton('Test on a dataset image…')
+        self.test_btn.clicked.connect(self._test_dialog)
+        self.save_btn = QPushButton('Save template…')
+        self.save_btn.clicked.connect(self._save_dialog)
+        self.test_btn.setEnabled(False)
+        self.save_btn.setEnabled(False)
+        tr.addWidget(self.test_btn)
+        tr.addWidget(self.save_btn)
+        tr.addStretch(1)
+        v3.addLayout(tr)
+        self.pages.addWidget(p4)
 
-        g4 = QGroupBox('4. Template')
-        v4 = QVBoxLayout(g4)
-        self.preview = QLabel('Drag a rectangle around one marker.')
+        # the template (steps 3 and 4)
+        self.template_box = QGroupBox('Template')
+        v4 = QVBoxLayout(self.template_box)
+        self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumHeight(230)
         self.preview.setStyleSheet('background: #303030; color: #ddd')
@@ -386,7 +439,7 @@ class MarkerTemplateDialog(QDialog):
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v4.addWidget(self.status)
-        lv.addWidget(g4)
+        lv.addWidget(self.template_box)
         lv.addStretch(1)
 
         scroll = QScrollArea()
@@ -397,16 +450,22 @@ class MarkerTemplateDialog(QDialog):
         right = QVBoxLayout()
         self.view = _ImageView()
         self.view.cropped.connect(self.set_crop_rect)
+        self.view.clicked.connect(self._clicked)
         self.view.measured.connect(lambda dx, dy: self.here_px.setValue(math.hypot(dx, dy)))
         right.addWidget(self.view, 1)
-        self.buttons = QDialogButtonBox()
-        self.test_btn = self.buttons.addButton('Test on a dataset image…', QDialogButtonBox.ButtonRole.ActionRole)
-        self.test_btn.clicked.connect(self._test_dialog)
-        self.save_btn = self.buttons.addButton('Save template…', QDialogButtonBox.ButtonRole.AcceptRole)
-        self.save_btn.clicked.connect(self._save_dialog)
-        self.buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
-        self.buttons.rejected.connect(self.reject)
-        right.addWidget(self.buttons)
+        nav = QHBoxLayout()
+        self.back_btn = QPushButton('← Back')
+        self.back_btn.clicked.connect(lambda: self.go_to(self.step - 1))
+        self.next_btn = QPushButton('Next →')
+        self.next_btn.setDefault(True)
+        self.next_btn.clicked.connect(lambda: self.go_to(self.step + 1))
+        cancel = QPushButton('Cancel')
+        cancel.clicked.connect(self.reject)
+        nav.addWidget(self.back_btn)
+        nav.addStretch(1)
+        nav.addWidget(self.next_btn)
+        nav.addWidget(cancel)
+        right.addLayout(nav)
         h.addWidget(scroll)
         h.addLayout(right, 1)
         self.resize(1400, 900)
@@ -421,7 +480,7 @@ class MarkerTemplateDialog(QDialog):
         self.here_px.valueChanged.connect(self._spacing_changed)
         self.data_px.valueChanged.connect(self._spacing_changed)
         self.fy.setEnabled(False)
-        self._update_enabled()
+        self.go_to(0)
         if image is not None:
             self.load_image(Path(image))
 
@@ -435,6 +494,46 @@ class MarkerTemplateDialog(QDialog):
         s.setKeyboardTracking(False)
         return s
 
+    # ---------------------------------------------------------------- steps --
+
+    def can_go(self, step: int) -> bool:
+        """Steps open in order: 2 needs an image, 3 and 4 a selection."""
+        if step <= 0:
+            return True
+        if step == 1:
+            return self.bgr is not None
+        return self.bgr is not None and self.crop is not None
+
+    def go_to(self, step: int) -> None:
+        step = max(0, min(len(STEPS) - 1, step))
+        if not self.can_go(step):
+            return
+        self.step = step
+        self.pages.setCurrentIndex(step)
+        for i in range(self.pages.count()):   # the stack takes the current page's height, not the tallest's
+            policy = QSizePolicy.Policy.Preferred if i == step else QSizePolicy.Policy.Ignored
+            self.pages.widget(i).setSizePolicy(policy, policy)
+        self.pages.adjustSize()
+        for i, lab in enumerate(self.step_labels):
+            style = ('font-weight: bold; color: #1565c0' if i == step
+                     else 'color: #9e9e9e' if not self.can_go(i) else 'color: #424242')
+            lab.setStyleSheet(style)
+            lab.setText(f"{'▶ ' if i == step else '   '}{i + 1}. {STEPS[i]}")
+        self.step_help.setText(STEP_HELP[step])
+        self.template_box.setVisible(step >= 2)
+        self.view.selecting = step == 1
+        self.view.set_measuring(False)
+        self._shown_key = None
+        self._update_nav()
+        self.update_preview()
+
+    def _update_nav(self) -> None:
+        self.back_btn.setEnabled(self.step > 0)
+        last = self.step == len(STEPS) - 1
+        self.next_btn.setVisible(not last)
+        self.next_btn.setEnabled(not last and self.can_go(self.step + 1))
+        self.scale_box.setEnabled(self.other.isChecked())
+
     # --------------------------------------------------------------- inputs --
 
     def _browse(self) -> None:
@@ -446,13 +545,15 @@ class MarkerTemplateDialog(QDialog):
     def load_image(self, path: Path) -> bool:
         bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
         if bgr is None:
-            self.status.setText(f"<span style='color:#c62828'>Cannot read {path.name}</span>")
+            self.image_info.setText(f"<span style='color:#c62828'>Cannot read {path.name}</span>")
             return False
         self.bgr, self.v, self.image_path = bgr, v_channel(bgr), Path(path)
         self.path_edit.setText(str(path))
+        self.image_info.setText(f'{bgr.shape[1]} × {bgr.shape[0]} px')
         self.crop = None
-        self.view.show_rect(None)
-        self.update_preview(fit=True)
+        self.template = self.core = None
+        self.crop_info.setText('No area selected yet.')
+        self.go_to(1)            # next: select the marker
         return True
 
     def set_crop(self, x: int, y: int, w: int, h: int) -> None:
@@ -464,7 +565,33 @@ class MarkerTemplateDialog(QDialog):
         if x1 - x0 < 4 or y1 - y0 < 4:
             return
         self.crop = (x0, y0, x1 - x0, y1 - y0)
-        self.view.show_rect(QRectF(x0, y0, x1 - x0, y1 - y0))
+        self.removed = []
+        self.crop_info.setText(f'Selected {x1 - x0} × {y1 - y0} px at ({x0}, {y0}). <b>Next</b> to threshold it, '
+                               'or drag again.')
+        self._update_nav()
+        self.update_preview()
+
+    def _clicked(self, x: float, y: float) -> None:
+        """Step 3: a click on a region removes it from the template; a click
+        on a removed one brings it back."""
+        if self.step != 2 or self.crop is None:
+            return
+        self.toggle_region(int(x), int(y))
+
+    def toggle_region(self, x: int, y: int) -> None:
+        """(x, y) in selection px: remove the region there, or restore it."""
+        cx, cy, w, h = self.crop
+        t = None if self.otsu.isChecked() else self.t_spin.value()
+        mask, _ = threshold(self.v[cy:cy + h, cx:cx + w], t, self.invert.isChecked(), self.blur.value())
+        if not (0 <= x < w and 0 <= y < h) or not mask[y, x]:
+            return
+        _, labels = cv2.connectedComponents(mask, connectivity=8)
+        lab = labels[y, x]
+        same = [pt for pt in self.removed if labels[pt[1], pt[0]] == lab]
+        if same:
+            self.removed = [pt for pt in self.removed if pt not in same]
+        else:
+            self.removed.append((x, y))
         self.update_preview()
 
     def set_crop_rect(self, r: QRectF) -> None:
@@ -489,9 +616,6 @@ class MarkerTemplateDialog(QDialog):
         if here > 0 and data > 0:
             self.fx.setValue(data / here)
 
-    def _update_enabled(self) -> None:
-        self.scale_box.setEnabled(self.other.isChecked())
-
     def factors(self) -> tuple[float, float]:
         if self.same.isChecked():
             return 1.0, 1.0
@@ -501,51 +625,70 @@ class MarkerTemplateDialog(QDialog):
     # -------------------------------------------------------------- preview --
 
     def schedule(self) -> None:
-        self._update_enabled()
+        self._update_nav()
         self._timer.start()
 
-    def update_preview(self, fit: bool = False) -> None:
+    def _show_in_view(self, key, arr: np.ndarray, rect: QRectF | None) -> None:
+        """Show arr; fit it when what is shown changes (another step, image or selection)."""
+        fit = key != self._shown_key
+        self.view.set_array(arr, fit=fit)
+        self.view.show_rect(rect)
+        self._shown_key = key
+
+    def update_preview(self) -> None:
         if self.v is None:
             return
         from grid_preperation.markers import template_core_offset_of
-        t = None if self.otsu.isChecked() else self.t_spin.value()
-        mask, used = threshold(self.v, t, self.invert.isChecked(), self.blur.value())
-        if t is None:
-            for w in (self.t_spin, self.slider):
-                w.blockSignals(True)
-                w.setValue(used)
-                w.blockSignals(False)
-        if self.show_mask.isChecked():
-            shown = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
-        else:
-            tint = self.bgr.copy()
-            tint[mask > 0] = (60, 200, 60)
-            shown = cv2.addWeighted(self.bgr, 0.55, tint, 0.45, 0)
-        self.view.set_array(shown, fit=fit)
-        self.save_btn.setEnabled(False)
-        self.test_btn.setEnabled(False)
+        full_key = ('full', self.step, str(self.image_path))
         if self.crop is None:
             self.template = self.core = None
-            self.preview.setPixmap(QPixmap())
-            self.preview.setText('Drag a rectangle around one marker.')
-            self.status.setText(f'Threshold {used}. {self.v.shape[1]} × {self.v.shape[0]} px image.')
+            self.save_btn.setEnabled(False)
+            self.test_btn.setEnabled(False)
+            self._show_in_view(full_key, self.bgr, None)
             return
         x, y, w, h = self.crop
+        rect = QRectF(x, y, w, h)
+        cut_bgr = self.bgr[y:y + h, x:x + w]
+        t = None if self.otsu.isChecked() else self.t_spin.value()
+        mask, used = threshold(self.v[y:y + h, x:x + w], t, self.invert.isChecked(), self.blur.value())
+        if t is None:
+            for wdg in (self.t_spin, self.slider):
+                wdg.blockSignals(True)
+                wdg.setValue(used)
+                wdg.blockSignals(False)
+        if self.step == 2:      # the selection alone, thresholded
+            kept_all = clean(mask, self.min_area.value(), self.drop_edge.isChecked(), self.removed)
+            gone = (mask > 0) & (kept_all == 0)
+            if self.show_mask.isChecked():
+                shown = cv2.cvtColor(kept_all, cv2.COLOR_GRAY2BGR)
+                shown[gone] = (40, 40, 140)
+            else:
+                tint = cut_bgr.copy()
+                tint[kept_all > 0] = (60, 200, 60)
+                tint[gone] = (50, 50, 220)
+                shown = cv2.addWeighted(cut_bgr, 0.55, tint, 0.45, 0)
+            self._show_in_view(('crop', self.crop, str(self.image_path)), shown, None)
+        else:                   # the full image with the selection
+            self._show_in_view(full_key, self.bgr, rect)
         fx, fy = self.factors()
-        cut = mask[y:y + h, x:x + w]
-        kept = clean(cut, self.min_area.value(), self.drop_edge.isChecked())
-        dropped = (cv2.connectedComponents(clean(cut, self.min_area.value(), False))[0]
-                   - cv2.connectedComponents(kept)[0])
+        kept = clean(mask, self.min_area.value(), self.drop_edge.isChecked(), self.removed)
+        dropped = (cv2.connectedComponents(clean(mask, self.min_area.value(), False))[0]
+                   - cv2.connectedComponents(clean(mask, self.min_area.value(), self.drop_edge.isChecked()))[0])
         self.template = rescale(kept, fx, fy)
         self.core = template_core_offset_of(self.template)
         self._show_template()
         th, tw = self.template.shape
-        lines = [f'Threshold {used}. Crop {w} × {h} px at ({x}, {y})'
+        lines = [f'Threshold {used}. Selection {w} × {h} px'
                  + (f', scaled × {fx:.3f}' + (f' / {fy:.3f}' if fy != fx else '') if (fx, fy) != (1, 1) else '')
                  + f' → template <b>{tw} × {th} px</b>, {100 * (self.template > 0).mean():.0f}% white.']
+        if self.removed:
+            lines.append(f'Removed by clicking: {len(self.removed)} region{"s" if len(self.removed) != 1 else ""} '
+                         '(click again to bring one back).')
         if dropped:
             lines.append(f'Dropped {dropped} region{"s" if dropped != 1 else ""} the rectangle cuts through. If an '
-                         "arm is missing in the template, widen the rectangle: a core alone also matches the grid's dots.")
+                         "arm is missing in the template, go Back and widen the rectangle: a core alone also "
+                         "matches the grid's dots.")
+        ok = False
         if not self.template.any():
             lines.append("<span style='color:#c62828'>The template is empty: the marker is not in the mask "
                          "(try Invert or a manual threshold).</span>")
@@ -554,15 +697,16 @@ class MarkerTemplateDialog(QDialog):
                          "survive a 9 px erosion, i.e. be roughly 10 px or more across in the template — check the "
                          "mask and the scale.</span>")
         else:
+            ok = True
             cx, cy = self.core
             lines.append(f"Core (red +) at ({cx:.1f}, {cy:.1f}) px, ({cx - tw / 2:+.1f}, {cy - th / 2:+.1f}) px "
                          'from the centre (grey +). The pipeline reports this point as the marker position.')
             if (self.template[0].any() or self.template[-1].any() or self.template[:, 0].any()
                     or self.template[:, -1].any()):
-                lines.append("<span style='color:#b26a00'>Something touches the crop edge: if an arm is cut, "
-                             'widen the rectangle.</span>')
-            self.save_btn.setEnabled(True)
-            self.test_btn.setEnabled(True)
+                lines.append("<span style='color:#b26a00'>Something touches the rectangle edge: if an arm is cut, "
+                             'go Back and widen it.</span>')
+        self.save_btn.setEnabled(ok)
+        self.test_btn.setEnabled(ok)
         self.status.setText('<br>'.join(lines))
 
     def _show_template(self) -> None:

@@ -277,57 +277,73 @@ to `grid_preperation/`). The correlation is **not scale-invariant**: the
 template is compared pixel for pixel, so its marker must have the size, in
 pixels, that markers have in the dataset's images.
 
-![Make marker template: a TS34001 marker cut from BB.png](docs/images/gui_marker_template.png)
+The dialog walks through four steps (**Back** / **Next**; a step opens once
+the one before it is done):
 
-1. **Image.** Best: one of the dataset's own flake images (the same camera,
-   objective, binning and image size the pipeline will see). Then the
-   template is already at the right pixel size and step 3 is not needed.
-   Use an image where the marker is whole, in focus and not covered by a
-   flake.
-2. **Mask.** The marker must show green (white in the template) and the
-   substrate not. The default, Otsu on brightness, is the mask the pipeline
-   itself builds (`markers._otsu_v_mask`); a manual threshold, **Invert**
-   (dark markers) and **Blur** are there for odd images. **Remove specks**
-   drops tiny regions.
-3. **Crop.** Drag a rectangle around **one** marker: the whole cross,
-   all arms included, with a small margin. **Drop regions the rectangle
-   cuts** (on by default) removes letters and neighbouring dots that cross
-   the edge, and keeps arms that are separate from the core. If an arm is
-   cut, it is dropped too. A template that is only a core matches every grid
-   dot, so the dialog reports what it dropped.
-4. **Scale**, only for an image taken at another magnification or with
-   another camera. Adjacent markers (AA → AB) are always `grid_pitch_um`
-   apart, so the factor is
+1. **Load the image.** The full image with the marker in it. Best: one of
+   the dataset's own flake images (the same camera, objective, binning and
+   image size the pipeline will see). Then the template is already at the
+   right pixel size and step 4 needs no scaling. Use an image where the
+   marker is whole, in focus and not covered by a flake.
+2. **Select the marker.** Drag a rectangle around **one** marker on the full
+   image: the whole cross, all arms included, with a small margin (drag
+   again to redo it).
 
-   *factor = marker spacing in the dataset's images (px) ÷ marker spacing in
-   this image (px)*
+   ![Step 2: the marker selected on the full image](docs/images/gui_marker_template_select.png)
 
-   **Measure here** and **Measure in a dataset image…** take each spacing
-   from two clicks on the centres of horizontally adjacent markers. The
-   template is resized by the factor and made binary again. Only the pixel
-   size matters, not the image's size or aspect ratio: a 4:3 photo and a
-   16:9 screenshot are fine as long as the factor is right. For non-square
-   pixels (a stretched screenshot), untick **square pixels** and give the Y
-   factor separately: vertical spacing ratio, from vertically adjacent
-   markers. The image must be upright like the dataset's images (no
-   rotation is applied).
-5. **Check.** The preview shows the template with the core the pipeline
-   will measure in it (red +; it is reported as the marker position) and the
-   template centre (grey +). If no core is found, the core is too small
-   after scaling (it has to survive a 9 px erosion) or the mask is wrong.
-   **Test on a dataset image…** runs grid prep's marker detection with the
-   new template on an image you choose and shows both markers, their
-   spacing and the best whole-template correlation (it has to reach
-   `crosshair_whole_match_threshold`).
-6. **Save template…** writes the PNG (by default
-   `grid_preperation/<profile>_marker_template.png`); the GUI then asks to
-   set `marker_template_path` to it in the profile's grid-prep config.
+3. **Threshold the selection.** Only the selected pixels are thresholded:
+   the automatic threshold (Otsu on brightness, the kind of split the
+   pipeline makes) is computed from their values alone, so bright or dark
+   areas elsewhere in the image don't shift it. The view shows the
+   selection alone; the marker must be green (white in the template) and
+   the substrate not. A manual threshold, **Invert** (dark markers),
+   **Blur** and **Remove specks** are there for odd images. **Drop regions
+   the rectangle cuts** (on by default) removes letters and neighbouring
+   dots that cross the edge, and keeps arms that are separate from the core.
+   A region that is not part of the marker but lies inside the rectangle
+   (a letter between two arms, dust) is removed by **clicking** it: it turns
+   red; a second click brings it back. A template that is only a core
+   matches every grid dot, so if an arm is missing go Back and widen the
+   rectangle.
 
-On TS34001, a template cut from `BB.png` this way finds the markers on the
-same 46 of 47 images as `crosshair_template.png`, at the same positions on
-45; on `AR.png` it picks the right left-hand marker where the shipped
-template picks a wrong blob. The same crop cut from a half-size copy of the
-image and rescaled ×2 gives the same result.
+   ![Step 3: the selection thresholded on its own, the letter clicked away (red)](docs/images/gui_marker_template.png)
+
+4. **Scale, test and save.**
+   - **Scale**, only for an image taken at another magnification or with
+     another camera. Adjacent markers (AA → AB) are always `grid_pitch_um`
+     apart, so the factor is
+
+     *factor = marker spacing in the dataset's images (px) ÷ marker spacing
+     in this image (px)*
+
+     **Measure here** and **Measure in a dataset image…** take each spacing
+     from two clicks on the centres of horizontally adjacent markers. The
+     template is resized by the factor and made binary again. Only the
+     pixel size matters, not the image's size or aspect ratio: a 4:3 photo
+     and a 16:9 screenshot are fine as long as the factor is right. For
+     non-square pixels (a stretched screenshot), untick **square pixels**
+     and give the Y factor separately: the vertical spacing ratio, from
+     vertically adjacent markers. The image must be upright like the
+     dataset's images (no rotation is applied).
+   - **Check.** The template preview (steps 3 and 4) shows the core the
+     pipeline will measure in it (red +; it is reported as the marker
+     position) and the template centre (grey +). If no core is found, the
+     core is too small after scaling (it has to survive a 9 px erosion) or
+     the mask is wrong. **Test on a dataset image…** runs grid prep's marker
+     detection with the new template on an image you choose and shows both
+     markers, their spacing and the best whole-template correlation (it has
+     to reach `crosshair_whole_match_threshold`).
+   - **Save template…** writes the PNG (by default
+     `grid_preperation/<profile>_marker_template.png`); the GUI then asks to
+     set `marker_template_path` to it in the profile's grid-prep config.
+
+On TS34001, a template cut from `BB.png` this way (the letter B clicked away)
+finds the markers on the same 46 of 47 images as `crosshair_template.png`,
+at the same positions on 45; on `AR.png` it picks the right left-hand marker
+where the shipped template picks a wrong blob. The same crop cut from a
+half-size copy of the image and rescaled ×2 finds 45: on `BB.png` its
+candidates rank too closely (gap 0.057, limit 0.06), so prefer a source
+image at the dataset's own magnification when you have one.
 
 ### Contact placement tab
 

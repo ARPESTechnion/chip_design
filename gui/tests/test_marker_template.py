@@ -85,6 +85,53 @@ class TestMakeTemplate(unittest.TestCase):
         c = make_template(v, (130, 90, 140, 120), fx=1.0, fy=0.5)   # non-square pixels
         self.assertEqual(c.shape, (60, 140))
 
+    def test_threshold_uses_the_selection_alone(self):
+        """A bright region elsewhere in the image must not move the threshold:
+        Otsu over the whole image would lose this dim marker."""
+        img = synthetic()
+        img[:, :] = 40
+        img[135:165, 185:215] = 120          # dim core on a dark substrate
+        img[147:153, 140:178] = 110
+        img[147:153, 222:260] = 110
+        img[100:128, 197:203] = 110
+        img[172:200, 197:203] = 110
+        img[:, 300:] = 250                   # a bright area outside the selection
+        v = v_channel(img)
+        tpl = make_template(v, (130, 90, 140, 120))
+        self.assertEqual(cv2.connectedComponents(tpl)[0] - 1, 5)     # core + 4 arms
+        whole, _ = cv2.threshold(v, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        self.assertGreaterEqual(whole, 120)   # whole-image Otsu (> threshold is white) drops the marker
+
+    def test_steps(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            path = tmp / 'grid.png'
+            cv2.imwrite(str(path), synthetic())
+            dlg = MarkerTemplateDialog(None, CifExportConfig())
+            self.assertEqual(dlg.step, 0)
+            self.assertFalse(dlg.next_btn.isEnabled())       # no image yet
+            dlg.go_to(2)
+            self.assertEqual(dlg.step, 0)                    # steps open in order
+            dlg.load_image(path)
+            self.assertEqual(dlg.step, 1)                    # loading goes on to the selection
+            self.assertTrue(dlg.view.selecting)
+            self.assertFalse(dlg.next_btn.isEnabled())       # nothing selected
+            self.assertEqual(dlg.view.item.pixmap().width(), 400)   # the full image
+            dlg.set_crop(130, 90, 140, 120)
+            self.assertTrue(dlg.next_btn.isEnabled())
+            dlg.go_to(2)
+            self.assertFalse(dlg.view.selecting)
+            self.assertTrue(dlg.template_box.isVisibleTo(dlg))
+            self.assertEqual(dlg.view.item.pixmap().width(), 140)   # the selection alone
+            dlg.go_to(3)
+            self.assertFalse(dlg.next_btn.isVisibleTo(dlg))
+            self.assertTrue(dlg.save_btn.isEnabled())
+            self.assertEqual(dlg.view.item.pixmap().width(), 400)   # full image again, for measuring
+            dlg.go_to(1)
+            self.assertFalse(dlg.template_box.isVisibleTo(dlg))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_dialog_save_and_config_value(self):
         tmp = Path(tempfile.mkdtemp())
         try:
@@ -124,7 +171,16 @@ class TestMakeTemplate(unittest.TestCase):
         dlg = MarkerTemplateDialog(None, cfg, det, TS34001_IMAGES, image=TS34001_IMAGES / 'BB.png')
         dlg.set_crop(round(left[0]) - 105, round(left[1]) - 100, 210, 205)   # the whole cross, arms included
         self.assertIsNotNone(dlg.core)
-        self.assertEqual(cv2.connectedComponents(dlg.template)[0] - 1, 5)   # core + 4 arms, letters dropped
+        # thresholded on the selection alone, the letter B left of the vertical arm stays inside the
+        # rectangle: click it away in step 3
+        self.assertEqual(cv2.connectedComponents(dlg.template)[0] - 1, 6)
+        dlg.go_to(2)
+        ys, xs = np.nonzero(dlg.template[:60, :60])          # only the letter is up there
+        dlg.toggle_region(int(xs[0]), int(ys[0]))
+        self.assertEqual(cv2.connectedComponents(dlg.template)[0] - 1, 5)   # core + 4 arms
+        dlg.toggle_region(int(xs[0]), int(ys[0]))
+        self.assertEqual(cv2.connectedComponents(dlg.template)[0] - 1, 6)   # clicked back
+        dlg.toggle_region(int(xs[0]), int(ys[0]))
         res = dlg.test_on(TS34001_IMAGES / 'CG.png')
         self.assertTrue(res['ok'], res['text'])
         self.assertAlmostEqual(res['spacing_px'], 1141, delta=20)    # 200 um at TS34001's scale
