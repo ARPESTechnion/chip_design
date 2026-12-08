@@ -3,7 +3,7 @@ Stage config forms: one generated form per stage config of the profile, each
 shown in its stage's tab (StagePage) beside that stage's tool.
 
 Values highlighted in yellow differ from the dataclass default (with a
-per-field reset); a • marks an unsaved change. Save patches only the changed
+"↺ default" button right after the field); a • marks an unsaved change. Save patches only the changed
 values into the JSON file (config_io.merge_save), so comments and layout stay.
 """
 
@@ -27,7 +27,7 @@ from .services.config_schema import (
 )
 from .services.profiles import CONFIG_DIR, REPO, Profile, list_profiles, load_profile
 from .device_preview import DevicePreview
-from .widgets import make_editor
+from .widgets import JsonEditor, TextEditor, make_editor
 
 TAB_NAMES = {'detection': 'Flake detection', 'grid': 'Grid preparation', 'contacts': 'Contact placement'}
 CHANGED_STYLE = 'background: #f9eeda; border-radius: 3px; padding: 1px 3px'
@@ -115,14 +115,21 @@ class StageForm(QWidget):
         label.setToolTip(f"<b>{spec.key}</b><br>{tip}")
         ed = make_editor(spec)
         ed.setToolTip(label.toolTip())
-        reset = QToolButton(text='↺')
+        reset = QToolButton(text='↺ default')
         reset.setToolTip(f"Reset to default: {to_json_value(spec.default)!r}")
+        reset.setStyleSheet('color: #1565c0')
         reset.clicked.connect(lambda _=False, s=spec: self.rows[s.key].editor.set_value(copy.deepcopy(s.default)))
         container = QWidget()
         h = QHBoxLayout(container)
         h.setContentsMargins(0, 0, 0, 0)
-        h.addWidget(ed, 1)
+        # the reset button sits right after the field: text-like editors fill the row,
+        # compact ones (numbers, choices, ranges) keep their size and the stretch goes after the button
+        inner = getattr(ed, 'inner', ed)
+        wide = isinstance(inner, (TextEditor, JsonEditor))
+        h.addWidget(ed, 1 if wide else 0)
         h.addWidget(reset)
+        if not wide:
+            h.addStretch(1)
         if spec.meta.get('set_by_pipeline'):
             ed.setEnabled(False)
             note = QLabel(f"({spec.meta['set_by_pipeline']})")
@@ -224,7 +231,7 @@ class StageForm(QWidget):
         row.label.setStyleSheet(CHANGED_STYLE if non_default else '')
         name = key.split('.', 1)[-1] if '.' in key else key
         row.label.setText(('• ' if unsaved else '') + name)
-        row.reset.setVisible(non_default)
+        row.reset.setVisible(non_default and not row.spec.meta.get('set_by_pipeline'))
 
     def _refresh_all(self) -> None:
         for k in self.rows:

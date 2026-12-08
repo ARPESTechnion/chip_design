@@ -186,7 +186,8 @@ config form on the left and the tool that works on it on the right, then
 The left side of each stage tab is a form for that stage's config, generated
 from the config class, so a new config field appears without any GUI change.
 Hovering a field shows its description, unit and default. Values that differ
-from the default are highlighted and have a reset button. Fields that only
+from the default are highlighted and get a **↺ default** button right after
+the field, which puts the default value back (as an unsaved edit). Fields that only
 matter when tuning are hidden until you tick **Show advanced** (every Hall
 bar and Ring field is always shown); the placement search settings are among
 them, and are greyed out unless `strategy` is `search`. Each colour range
