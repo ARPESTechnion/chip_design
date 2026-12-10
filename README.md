@@ -446,8 +446,15 @@ and **Interactive alignment** below.
   colours for the same `color_mode`, e.g. flakes of two thicknesses: a pixel
   counts as flake-coloured if it is inside the main range or any extra one.
   Configs without these keys behave as before.
+- **`color_fraction_mode`** (`'single'`, default, or `'combined'`) — how
+  several target ranges make a flake's colour fraction. `single`: the largest
+  share of the flake inside any **one** range, so the flake must be mostly one
+  colour (one thickness); a patchwork of different flake colours doesn't add
+  up to a pass. `combined`: the share inside any of the ranges together, for
+  flakes of mixed colours. With one range they are the same.
 - **`min_color_fraction`** — hard cutoff: a candidate region is discarded
-  outright if less than this fraction of its pixels match the target color.
+  outright if less than this fraction of its pixels match the target color
+  (per `color_fraction_mode`).
 - **`min_flake_area`** / **`max_flake_area`** — pixel-area bounds for a
   candidate to be considered at all (filters out dust and grid markers).
 - **`reject_border_touching`** — if `True` (default), a candidate whose

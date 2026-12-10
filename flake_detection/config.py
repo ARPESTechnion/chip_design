@@ -244,13 +244,24 @@ class DetectionConfig:
     """More flake colours, used together with hsv_range when color_mode='hsv':
     a pixel matches if it is inside ANY of the ranges. Empty = hsv_range only."""
 
+    color_fraction_mode: str = 'single'
+    """How the target ranges (the main range + extra_*_ranges) make
+    color_fraction when there is more than one:
+    'single' (default) -- the largest fraction of the flake inside any ONE
+        range: a flake must be mostly one colour (one thickness), so a
+        patchwork of several flake colours does not add up to a pass.
+    'combined' -- the fraction inside ANY of the ranges together (a pixel
+        counts if it matches one of them): a flake of mixed colours passes.
+    With a single range the two are the same."""
+
     min_color_fraction: float = 0.3
     """
     Hard minimum: the fraction of a candidate flake's pixels that must match
     the target color for it to be scored at all.
     A candidate below this threshold is discarded regardless of other scores.
 
-    0.3 = at least 30% of the flake must be the target color.
+    0.3 = at least 30% of the flake must be the target color (with several
+    ranges: of one range, or of all together -- see color_fraction_mode).
     Raise for higher precision (fewer false positives), lower for higher recall.
     """
 
@@ -514,6 +525,9 @@ class DetectionConfig:
             data['extra_rgb_ranges'] = [RGBRange(**_clean(d)) for d in data.pop('extra_rgb_ranges') or []]
         if 'extra_hsv_ranges' in data:
             data['extra_hsv_ranges'] = [HSVRange(**_clean(d)) for d in data.pop('extra_hsv_ranges') or []]
+        mode = data.get('color_fraction_mode', 'single')
+        if mode not in ('single', 'combined'):
+            raise ValueError(f"color_fraction_mode must be 'single' or 'combined', got {mode!r}")
         return cls(**data)
 
     # Active range of each colour, by its *_color_mode

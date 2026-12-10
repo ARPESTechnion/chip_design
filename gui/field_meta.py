@@ -37,6 +37,7 @@ FIELD_META: dict[str, dict] = {
     'detection.extra_rgb_ranges': {'advanced': False},
     'detection.extra_hsv_ranges': {'advanced': False},
     'detection.min_color_fraction': {'advanced': False},
+    'detection.color_fraction_mode': {'advanced': False, 'choices': ['single', 'combined']},
     'detection.blur_kernel_size': {'advanced': True, 'odd': True},
     'detection.closing_kernel_size': {'advanced': True, 'odd': True},
     'detection.min_flake_area': {'advanced': False, 'unit': 'px²'},

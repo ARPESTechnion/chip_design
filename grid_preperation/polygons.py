@@ -50,7 +50,7 @@ import numpy as np
 from flake_detection.config import DetectionConfig
 from flake_detection.detector import (
     _build_candidate_mask,
-    _build_target_color_mask,
+    _build_target_color_masks,
     _compute_color_fraction,
     _compute_isolation_score,
     _compute_texture_score,
@@ -218,7 +218,7 @@ def extract_polygons(
     # Still built for isolation scoring (matches flake_detection's own
     # neighbor-coverage semantics) and for target_color_mask below.
     candidate_mask = _build_candidate_mask(image_bgr, detection)
-    target_color_mask = _build_target_color_mask(image_bgr, detection)
+    target_color_mask = _build_target_color_masks(image_bgr, detection)
     image_gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
 
     contours, _ = cv2.findContours(foreground_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)

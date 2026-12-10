@@ -131,6 +131,17 @@ def _build_target_color_mask(image_bgr: np.ndarray, config: DetectionConfig) -> 
     return mask
 
 
+def _build_target_color_masks(image_bgr: np.ndarray, config: DetectionConfig) -> list[np.ndarray]:
+    """
+    The pixels for color_fraction: one mask per target range when
+    config.color_fraction_mode is 'single' (each range scored on its own),
+    else a single mask, the union of all of them ('combined').
+    """
+    if getattr(config, 'color_fraction_mode', 'single') == 'combined':
+        return [_build_target_color_mask(image_bgr, config)]
+    return [r.in_range(image_bgr) for r in config.target_ranges()]
+
+
 # --------------------------------------------------------------------------- #
 # Stage 2 — Candidate mask (substrate exclusion, opening only)                #
 # --------------------------------------------------------------------------- #
@@ -173,19 +184,25 @@ def _build_candidate_mask(image_bgr: np.ndarray, config: DetectionConfig) -> np.
 
 def _compute_color_fraction(
     contour_mask: np.ndarray,
-    target_color_mask: np.ndarray,
+    target_color_mask: np.ndarray | list[np.ndarray],
 ) -> tuple[float, float]:
     """
     Compute the fraction of a candidate flake's pixels that match the target color.
+
+    target_color_mask is one mask, or a list of them
+    (_build_target_color_masks): the fraction is then the largest one over
+    the masks -- the 'single' color_fraction_mode, one range at a time.
 
     Returns:
         color_fraction — raw fraction in [0, 1]
         color_score    — equals color_fraction (used directly as a score component)
     """
-    total = int(np.sum(contour_mask > 0))
+    inside = contour_mask > 0
+    total = int(np.count_nonzero(inside))
     if total == 0:
         return 0.0, 0.0
-    matching = int(np.sum((contour_mask > 0) & (target_color_mask > 0)))
+    masks = target_color_mask if isinstance(target_color_mask, (list, tuple)) else [target_color_mask]
+    matching = max(int(np.count_nonzero(m[inside])) for m in masks)
     color_fraction = matching / total
     return color_fraction, color_fraction
 
@@ -434,8 +451,9 @@ def _process_image(
     # regions score near 0 and are dropped before any scoring takes place.
     candidate_mask = _build_candidate_mask(blurred, config)
 
-    # Stage 3: Raw orange color mask — used for color_fraction scoring only.
-    target_color_mask = _build_target_color_mask(blurred, config)
+    # Stage 3: Raw orange color mask(s) — used for color_fraction scoring only
+    # (one per range in the default 'single' color_fraction_mode).
+    target_color_mask = _build_target_color_masks(blurred, config)
 
     # Find contours in the substrate-exclusion mask.
     # This detects the physical extent of each flake (including color-gradient
