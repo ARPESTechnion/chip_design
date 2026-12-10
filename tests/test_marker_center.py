@@ -40,6 +40,31 @@ class TestMarkerCenter(unittest.TestCase):
             if not enabled:
                 self.assertEqual((out.left_px, out.right_px), ((10.0, 20.0), (40.0, 21.0)))
 
+    def test_marker_part_refine(self):
+        """Only the template's marker shape (two squares meeting at a corner) is
+        matched near the coarse position, ignoring the template's letter block."""
+        import tempfile
+        import cv2
+        import numpy as np
+        tpl = np.zeros((120, 160), np.uint8)
+        tpl[10:60, 60:150] = 255                      # the letter block
+        tpl[80:100, 30:50] = 255                      # upper-right square
+        tpl[100:120, 10:30] = 255                     # lower-left square: they meet at (30, 100)
+        path = Path(tempfile.mkdtemp()) / 'tpl.png'
+        cv2.imwrite(str(path), tpl)
+        cfg = dataclasses.replace(CifExportConfig(), marker_template_path=str(path),
+                                  marker_template_center_px=[30, 100], marker_refine_mode='marker_part',
+                                  marker_refine_half_px=80)
+        part, rx, ry = markers._template_marker_part(cfg)
+        self.assertLess(part.shape[0], 60)            # the squares alone, no letter block
+        img = np.full((400, 400, 3), 60, np.uint8)
+        img[200:220, 220:240] = 230                   # the same two squares, meeting at (220, 220)
+        img[220:240, 200:220] = 230
+        img[150:170, 250:256] = 230                   # a letter stroke nearby
+        x, y = markers._refine_marker_center(img, 250.0, 190.0, cfg)   # coarse match 30 px off
+        self.assertAlmostEqual(x, 220, delta=1.5)
+        self.assertAlmostEqual(y, 220, delta=1.5)
+
 
 if __name__ == '__main__':
     unittest.main()

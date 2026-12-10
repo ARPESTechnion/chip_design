@@ -83,6 +83,7 @@ FIELD_META: dict[str, dict] = {
     'grid.marker_template_path': {'advanced': False, 'path': 'file', 'path_base': 'grid_preperation'},
     'grid.marker_template_center_px': {'advanced': False, 'unit': 'px'},
     'grid.marker_refine_enabled': {'advanced': False},
+    'grid.marker_refine_mode': {'advanced': False, 'choices': ['square_core', 'marker_part']},
     'grid.crosshair_core_min_area': {'advanced': True, 'unit': 'px²'},
     'grid.crosshair_core_max_area': {'advanced': True, 'unit': 'px²'},
     'grid.crosshair_core_min_extent': {'advanced': True},

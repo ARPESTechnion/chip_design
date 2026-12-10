@@ -825,6 +825,9 @@ def _refine_marker_center(
     win_h, win_w = window_bgr.shape[:2]
     win_cx, win_cy = win_w / 2.0, win_h / 2.0
 
+    if config.marker_refine_mode == 'marker_part':
+        return _refine_by_marker_part(window_bgr, x, y, x0, y0, config)
+
     pixels = window_bgr.reshape(-1, 3)
     unique_colors, counts = np.unique(pixels, axis=0, return_counts=True)
     unique_hsv = cv2.cvtColor(unique_colors.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
@@ -859,6 +862,67 @@ def _refine_marker_center(
     if best is None:
         return (x, y)
     return (best[1], best[2])
+
+
+_marker_part_cache: dict = {}
+
+
+def _template_marker_part(config: CifExportConfig) -> tuple[np.ndarray, float, float] | None:
+    """The template's own marker shape alone: the connected part of the
+    (binary) template at -- or nearest -- its reference point
+    (_template_core_offset), cropped with a margin. Returns (part, rx, ry):
+    the crop and the reference point within it; None if there is none."""
+    key = (_resolve_template_path(config), tuple(config.marker_template_center_px or ()))
+    if key not in _marker_part_cache:
+        tpl = (_load_template(config) > 127).astype(np.uint8)
+        rx, ry = _template_core_offset(config)
+        n, labels, stats, centroids = cv2.connectedComponentsWithStats(tpl, connectivity=8)
+        if n <= 1:
+            _marker_part_cache[key] = None
+        else:
+            ix, iy = int(round(rx)), int(round(ry))
+            inside = labels[iy, ix] if 0 <= iy < tpl.shape[0] and 0 <= ix < tpl.shape[1] else 0
+            if inside == 0:   # the point is between parts (two squares meeting at a corner): nearest one
+                ys, xs = np.nonzero(labels)
+                k = int(np.argmin((xs - rx) ** 2 + (ys - ry) ** 2))
+                inside = labels[ys[k], xs[k]]
+            # every part touching a small disc around the point (both squares of a corner pair)
+            disc = np.zeros_like(tpl)
+            cv2.circle(disc, (ix, iy), 4, 1, -1)
+            ids = set(np.unique(labels[(disc > 0) & (labels > 0)]).tolist()) | {int(inside)}
+            part = np.isin(labels, list(ids)).astype(np.uint8) * 255
+            x, y, w, h = cv2.boundingRect(part)
+            m = 6
+            x0, y0 = max(0, x - m), max(0, y - m)
+            x1, y1 = min(tpl.shape[1], x + w + m), min(tpl.shape[0], y + h + m)
+            _marker_part_cache[key] = (part[y0:y1, x0:x1], rx - x0, ry - y0)
+    return _marker_part_cache[key]
+
+
+def _refine_by_marker_part(window_bgr: np.ndarray, x: float, y: float, x0: int, y0: int,
+                           config: CifExportConfig) -> tuple[float, float]:
+    """marker_refine_mode 'marker_part': match only the template's marker
+    shape (_template_marker_part -- without the letters or anything else
+    the template also holds) in the refine window, and put the position on
+    the template's reference point at the best match. For a marker that is
+    not one square core and a template whose letter block shifts the
+    whole-template match (JJ0001: the label's letters vary in width, the
+    two squares do not). Matched against a per-window Otsu split of V, so
+    it works on the raw and the posterized image alike. A best correlation
+    under crosshair_whole_match_threshold -> (x, y) unchanged."""
+    part = _template_marker_part(config)
+    if part is None:
+        return (x, y)
+    tpl, rx, ry = part
+    if window_bgr.shape[0] < tpl.shape[0] or window_bgr.shape[1] < tpl.shape[1]:
+        return (x, y)
+    v = cv2.cvtColor(window_bgr, cv2.COLOR_BGR2HSV)[:, :, 2]
+    _, bright = cv2.threshold(v, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    corr = cv2.matchTemplate(bright.astype(np.float32), tpl.astype(np.float32), cv2.TM_CCOEFF_NORMED)
+    _, best, _, (bx, by) = cv2.minMaxLoc(corr)
+    if best < config.crosshair_whole_match_threshold:
+        return (x, y)
+    return (float(x0 + bx + rx), float(y0 + by + ry))
 
 
 def _select_pair(

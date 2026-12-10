@@ -207,6 +207,18 @@ class CifExportConfig:
     square (see marker_template_center_px): the template match position is
     then used as is."""
 
+    marker_refine_mode: str = 'square_core'
+    """How marker_refine_enabled refines a position: 'square_core' (the
+    default) snaps to the centre of the most square solid blob nearby -- a
+    crosshair's core; 'marker_part' matches only the template's marker shape
+    (the part at its reference point, see marker_template_center_px --
+    without the letters) within marker_refine_half_px of the whole-template
+    match, and takes the reference point there. For a marker made of
+    several parts with a letter block in the template (JJ0001: two squares
+    touching at a corner), where the whole-template match drifts with the
+    letters' width -- by up to ~110 px for narrow letters like I, J, L, so
+    marker_refine_half_px must be larger than that."""
+
     crosshair_core_min_area: int = 200
     crosshair_core_max_area: int = 5000
     crosshair_core_min_extent: float = 0.75

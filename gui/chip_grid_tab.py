@@ -13,6 +13,8 @@ profile's configs (no image overlay; that is CleWin's job).
   loaded with "Load template CIF…"), per layer in its CleWin colours;
 - "Make marker template…" (marker_template_dialog) cuts a new crosshair
   template PNG for marker detection out of an image of the grid;
+- "Test marker template…" (marker_test_dialog) runs marker detection with
+  the profile's template on the input images, one or all, with close-ups;
 - hover = grid ID + absolute coordinate; the rightmost column is flagged,
   since an image named there has no right-hand marker (default pair
   direction col+1) and fails calibration.
@@ -181,6 +183,11 @@ class ChipGridTab(QWidget):
                         "detection out of an image of this grid.")
         conv.clicked.connect(self._make_marker_template)
         tools.addWidget(conv)
+        self.test_marker_btn = QPushButton('Test marker template…')
+        self.test_marker_btn.setToolTip("Run marker detection with the profile's marker template and this form's "
+                                        'current values on the input images: one at a time or all at once.')
+        self.test_marker_btn.clicked.connect(self._test_marker_template)
+        tools.addWidget(self.test_marker_btn)
         v.addLayout(tools)
         self._window: QDialog | None = None
         self._home = None          # (splitter, placeholder) while shown in its own window
@@ -309,6 +316,11 @@ class ChipGridTab(QWidget):
         if dlg.exec() and dlg.saved_path is not None and self.profile is not None:
             # made for this profile: the main window offers to set marker_template_path
             self.marker_template_requested.emit(dlg.saved_path)
+
+    def _test_marker_template(self) -> None:
+        from .marker_test_dialog import MarkerTestDialog
+        det = self.profile.detection_config if self.profile else None
+        MarkerTestDialog(self, self.grid_cfg, det, self.image_folder).exec()
 
     def _load_drawing(self) -> None:
         path = self.mask_path or self.template_path()

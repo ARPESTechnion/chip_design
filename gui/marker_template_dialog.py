@@ -128,6 +128,84 @@ def make_template(v: np.ndarray, crop: tuple[int, int, int, int], t: int | None 
     return rescale(clean(erase(mask, erased), min_area, drop_edge, removed), fx, fy)
 
 
+def test_marker_template(image_path: Path, grid_cfg, detection_cfg_path: Path | None = None,
+                         template: np.ndarray | None = None) -> dict:
+    """Run grid prep's marker detection (markers.find_top_markers) on one
+    image with grid_cfg -- with `template` (an array, e.g. one being made)
+    in place of grid_cfg's marker_template_path when given.
+    Returns {'ok', 'text', 'left', 'right', 'spacing_px', 'best_corr', 'threshold', 'image'}:
+    'image' is the top 60 % of the image with red + = left, green + = right."""
+    from grid_preperation import markers
+    out = {'ok': False, 'left': None, 'right': None, 'spacing_px': None, 'best_corr': None, 'threshold': None}
+    bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+    if bgr is None or grid_cfg is None:
+        out['text'] = 'Cannot read the image.' if bgr is None else 'No grid-prep config.'
+        return out
+    tmp = None
+    try:
+        if template is not None:
+            tmp = Path(tempfile.gettempdir()) / f'flakeforge_marker_{uuid.uuid4().hex}.png'
+            cv2.imwrite(str(tmp), template)
+            cfg = dataclasses.replace(grid_cfg, marker_template_path=str(tmp))
+        else:
+            cfg = grid_cfg
+        try:
+            tpl = template if template is not None else markers._load_template(cfg).astype(np.uint8)
+        except Exception as e:  # noqa: BLE001 -- missing / unreadable template file
+            out['text'] = f'Cannot load the marker template: {e}'
+            return out
+        search_h = max(tpl.shape[0], int(bgr.shape[0] * cfg.marker_search_top_fraction))
+        top = bgr[:search_h]
+        if tpl.shape[0] <= top.shape[0] and tpl.shape[1] <= top.shape[1]:
+            corr = cv2.matchTemplate(markers._otsu_v_mask(top).astype(np.float32),
+                                     tpl.astype(np.float32), cv2.TM_CCOEFF_NORMED)
+            out['best_corr'] = float(corr.max())
+        out['threshold'] = cfg.crosshair_whole_match_threshold
+        try:
+            from flake_detection.config import DetectionConfig
+            det = DetectionConfig.load(detection_cfg_path) if detection_cfg_path else DetectionConfig()
+            pair = markers.find_top_markers(bgr, cfg, det)
+            out.update(ok=True, left=pair.left_px, right=pair.right_px,
+                       spacing_px=math.dist(pair.left_px, pair.right_px))
+            out['text'] = (f"Both markers found: left ({pair.left_px[0]:.1f}, {pair.left_px[1]:.1f}), right "
+                           f"({pair.right_px[0]:.1f}, {pair.right_px[1]:.1f}), {out['spacing_px']:.1f} px apart.")
+        except Exception as e:  # noqa: BLE001 -- MarkerDetectionError and friends
+            out['text'] = f'Marker detection failed: {e}'
+    finally:
+        if tmp is not None:
+            markers._template_cache.pop(tmp, None)
+            markers._template_core_offset_cache.pop(tmp, None)
+            tmp.unlink(missing_ok=True)
+    if out['best_corr'] is not None:
+        good = out['best_corr'] >= out['threshold']
+        out['text'] += (f" Whole-template correlation: best {out['best_corr']:.2f} (needs ≥ {out['threshold']:g}"
+                        f"{'' if good else ' — too low: check the scale and the mask'}).")
+    vis = bgr[:max(1, int(bgr.shape[0] * 0.6))].copy()
+    for p, col in ((out['left'], (0, 0, 255)), (out['right'], (0, 200, 0))):
+        if p is not None:
+            X, Y, a = round(p[0]), round(p[1]), 25
+            cv2.line(vis, (X - a, Y), (X + a, Y), col, 3)
+            cv2.line(vis, (X, Y - a), (X, Y + a), col, 3)
+    out['image'] = vis
+    out['bgr'] = bgr
+    return out
+
+
+def marker_closeup(bgr: np.ndarray, p, colour, half: int = 50, zoom: int = 4) -> np.ndarray:
+    """A zoomed crop of bgr around marker position p with a thin + on the
+    exact point (to judge where on the marker it lands)."""
+    h, w = bgr.shape[:2]
+    x, y = int(round(p[0])), int(round(p[1]))
+    pad = cv2.copyMakeBorder(bgr, half, half, half, half, cv2.BORDER_CONSTANT, value=(40, 40, 40))
+    crop = pad[y:y + 2 * half, x:x + 2 * half]
+    big = cv2.resize(crop, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_NEAREST)
+    c = half * zoom + zoom // 2
+    a = 3 * zoom
+    cv2.line(big, (c - a, c), (c + a, c), colour, 1)
+    cv2.line(big, (c, c - a), (c, c + a), colour, 1)
+    return big
+
+
 class _ImageView(QGraphicsView):
     """Zoomable image. Wheel = zoom, right/middle drag = pan. Left button:
     drag a crop rectangle, or (measure mode) click two points, or (neither)
@@ -875,49 +953,10 @@ class MarkerTemplateDialog(QDialog):
     def test_on(self, image_path: Path) -> dict:
         """Run grid prep's marker detection on a dataset image with this template.
         Returns {'ok', 'text', 'left', 'right', 'spacing_px', 'best_corr', 'threshold', 'image'}."""
-        from grid_preperation import markers
-        out = {'ok': False, 'left': None, 'right': None, 'spacing_px': None, 'best_corr': None}
-        bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
-        if bgr is None or self.template is None or self.grid_cfg is None:
-            out['text'] = 'Cannot read the image.' if bgr is None else 'No template or no grid-prep config.'
-            return out
-        tmp = Path(tempfile.gettempdir()) / f'flakeforge_marker_{uuid.uuid4().hex}.png'
-        cv2.imwrite(str(tmp), self.template)
-        try:
-            cfg = dataclasses.replace(self.grid_cfg, marker_template_path=str(tmp))
-            search_h = max(self.template.shape[0], int(bgr.shape[0] * cfg.marker_search_top_fraction))
-            top = bgr[:search_h]
-            if self.template.shape[0] <= top.shape[0] and self.template.shape[1] <= top.shape[1]:
-                corr = cv2.matchTemplate(markers._otsu_v_mask(top).astype(np.float32),
-                                         self.template.astype(np.float32), cv2.TM_CCOEFF_NORMED)
-                out['best_corr'] = float(corr.max())
-            out['threshold'] = cfg.crosshair_whole_match_threshold
-            try:
-                from flake_detection.config import DetectionConfig
-                det = DetectionConfig.load(self.detection_cfg_path) if self.detection_cfg_path else DetectionConfig()
-                pair = markers.find_top_markers(bgr, cfg, det)
-                out.update(ok=True, left=pair.left_px, right=pair.right_px,
-                           spacing_px=math.dist(pair.left_px, pair.right_px))
-                out['text'] = (f"Both markers found: left ({pair.left_px[0]:.1f}, {pair.left_px[1]:.1f}), right "
-                               f"({pair.right_px[0]:.1f}, {pair.right_px[1]:.1f}), {out['spacing_px']:.1f} px apart.")
-            except Exception as e:  # noqa: BLE001 -- MarkerDetectionError and friends
-                out['text'] = f'Marker detection failed: {e}'
-        finally:
-            markers._template_cache.pop(tmp, None)
-            markers._template_core_offset_cache.pop(tmp, None)
-            tmp.unlink(missing_ok=True)
-        if out['best_corr'] is not None:
-            good = out['best_corr'] >= out['threshold']
-            out['text'] += (f" Whole-template correlation: best {out['best_corr']:.2f} (needs ≥ {out['threshold']:g}"
-                            f"{'' if good else ' — too low: check the scale and the mask'}).")
-        vis = bgr[:max(1, int(bgr.shape[0] * 0.6))].copy()
-        for p, col in ((out['left'], (0, 0, 255)), (out['right'], (0, 200, 0))):
-            if p is not None:
-                X, Y, a = round(p[0]), round(p[1]), 25
-                cv2.line(vis, (X - a, Y), (X + a, Y), col, 3)
-                cv2.line(vis, (X, Y - a), (X, Y + a), col, 3)
-        out['image'] = vis
-        return out
+        if self.template is None or self.grid_cfg is None:
+            return {'ok': False, 'left': None, 'right': None, 'spacing_px': None, 'best_corr': None,
+                    'text': 'No template or no grid-prep config.'}
+        return test_marker_template(image_path, self.grid_cfg, self.detection_cfg_path, self.template)
 
     def _test_dialog(self) -> None:
         start = str(self.dataset_dir or self.image_path or REPO)
