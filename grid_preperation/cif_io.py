@@ -86,6 +86,29 @@ def _parse_header_colors(text: str) -> dict[int, str]:
     return {int(m.group(1)): m.group(2) for m in _HEADER_COLOR_RE.finditer(text)}
 
 
+_LAYOUT_SUFFIXES = ('.gds', '.gds2', '.gdsii', '.oas', '.oasis')
+_GDS_MAGIC = b'\x00\x06\x00\x02'   # a GDSII file's first record: HEADER
+
+
+def read_template_cif(path: str | Path) -> str:
+    """The text of a template CIF, or a clear ValueError when the file is not
+    one -- above all a GDS (binary; CleWin opens it and saves it as CIF),
+    which would otherwise fail much later with an unreadable decode error."""
+    path = Path(path)
+    data = path.read_bytes()
+    if path.suffix.lower() in _LAYOUT_SUFFIXES or data.startswith(_GDS_MAGIC):
+        raise ValueError(f"{path.name} is a GDS/OASIS layout, not a CIF: open it in CleWin, save it as CIF, and "
+                         "set template_cif_path to the .cif file")
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        text = data.decode('latin-1')
+    if b'\x00' in data[:4096] or not re.search(r"^\s*(DS\b|L\s+\w+;)", text, re.MULTILINE):
+        raise ValueError(f"{path.name} does not look like a CIF file (no DS or L lines): set template_cif_path "
+                         "to a CIF, e.g. one saved from CleWin")
+    return text
+
+
 def existing_layer_numbers(text: str) -> set[int]:
     """All layer numbers referenced anywhere in a CIF file (header color
     declarations AND body 'L Lxxx;' layer-selectors alike) -- pass as

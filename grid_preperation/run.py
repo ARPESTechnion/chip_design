@@ -289,7 +289,7 @@ def run(input_folder: Path, config: CifExportConfig, output_folder: Path | None 
     detection = config.load_detection_config()
     reserved_layers: set[int] = set(range(101, 101 + config.channels_n_clusters))
     if config.template_cif_path is not None:
-        reserved_layers |= cif_io.existing_layer_numbers(Path(config.template_cif_path).read_text())
+        reserved_layers |= cif_io.existing_layer_numbers(cif_io.read_template_cif(config.template_cif_path))
     palette = cif_io.LayerPalette(config.flake_layer_palette, config.palette_quantize_step, reserved_layers)
 
     working_template_path = None

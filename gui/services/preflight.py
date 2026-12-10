@@ -111,7 +111,7 @@ def check_model(grid_cfg) -> Check:
 
 
 def check_template(grid_cfg, template_override: Path | None = None) -> Check:
-    from grid_preperation.cif_io import existing_layer_numbers
+    from grid_preperation.cif_io import existing_layer_numbers, read_template_cif
 
     path = template_override or resolve(grid_cfg.template_cif_path)
     if path is None:
@@ -119,7 +119,9 @@ def check_template(grid_cfg, template_override: Path | None = None) -> Check:
     if not path.exists():
         return Check('Template CIF', 'fail', f"missing: {path}")
     try:
-        layers = sorted(existing_layer_numbers(path.read_text(errors='replace')))
+        layers = sorted(existing_layer_numbers(read_template_cif(path)))
+    except ValueError as e:            # a GDS, or not a CIF at all
+        return Check('Template CIF', 'fail', str(e))
     except Exception as e:  # noqa: BLE001
         return Check('Template CIF', 'fail', f"{path.name} does not parse: {e}")
     return Check('Template CIF', 'ok', f"{path.name}; reserved layers {', '.join(map(str, layers))}")
