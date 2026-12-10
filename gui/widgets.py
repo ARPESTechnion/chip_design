@@ -223,23 +223,71 @@ RANGE_AXES = {
 }
 
 
+PICK_PERCENTILES = (2, 98)
+
+
+def pixel_hsv(r: int, g: int, b: int) -> tuple[float, float, float]:
+    """One pixel's HSV in the config scale (H 0-360, S/V 0-100), by the same
+    cv2 conversion HSVRange.in_range uses (H in OpenCV's 2 deg steps)."""
+    import cv2
+    h, s, v = cv2.cvtColor(np.uint8([[[r, g, b]]]), cv2.COLOR_RGB2HSV)[0, 0]
+    return float(h) * 2.0, round(float(s) * 100.0 / 255.0, 1), round(float(v) * 100.0 / 255.0, 1)
+
+
+def _hue_range(h_cv: np.ndarray) -> tuple[float, float]:
+    """(h_min, h_max) in degrees over OpenCV hues (0-179, 2 deg steps), taken
+    around the hue CIRCLE: the cut goes in the widest hue gap no selected
+    pixel uses, so a red selection (hues near both 0 and 360) gives a range
+    that wraps through 0 (h_min > h_max) instead of 0-360, which would match
+    every hue. No hues (all grey) or no gap -> the full circle."""
+    if h_cv.size == 0:
+        return 0.0, 360.0
+    used = np.bincount(h_cv.astype(int), minlength=180) > 0
+    if used.all():
+        return 0.0, 360.0
+    # the widest circular run of unused hues; the selection starts right after it
+    best_len, best_end, run = 0, 0, 0
+    for i in range(360):
+        if not used[i % 180]:
+            run += 1
+            if run > best_len:
+                best_len, best_end = run, i % 180
+        else:
+            run = 0
+    start = (best_end + 1) % 180
+    rot = (h_cv.astype(float) - start) % 180
+    lo, hi = np.percentile(rot, PICK_PERCENTILES)
+    h_min, h_max = ((lo + start) % 180) * 2, ((hi + start) % 180) * 2
+    return round(float(h_min), 1), round(float(h_max), 1)
+
+
 def _region_range(img_rgb: np.ndarray, kind: str) -> dict[str, float]:
     """min/max per channel over an RGB region, in the config's own scale
     (HSV: H 0-360, S/V 0-100 -- the common-scale convention). Uses the
-    2nd-98th percentile so a few stray pixels don't stretch the range."""
+    2nd-98th percentile so a few stray pixels don't stretch the range.
+
+    HSV is measured with the SAME conversion HSVRange.in_range uses
+    (cv2.COLOR_*2HSV: H 0-179 in 2 deg steps, S/V 0-255), only rescaled, so a
+    picked range converts back to exactly the OpenCV bounds of the pixels
+    picked. (An earlier version used COLOR_RGB2HSV_FULL, H 0-255: its hues
+    don't land on the pipeline's 2 deg grid, and about 1 pick in 6 missed the
+    very colour that was clicked.) Hue is circular (see _hue_range), and only
+    pixels with a defined hue count for it: OpenCV gives grey (S=0) and black
+    (V=0) pixels H=0, which would drag the range towards red."""
     import cv2
 
     px = np.asarray(img_rgb).reshape(-1, 3).astype(np.uint8)
-    if kind == 'RGBRange':
-        vals = px.astype(float)
-        names = ('r', 'g', 'b')
-    else:
-        hsv = cv2.cvtColor(px.reshape(-1, 1, 3), cv2.COLOR_RGB2HSV_FULL).reshape(-1, 3).astype(float)
-        vals = np.stack([hsv[:, 0] * 360.0 / 256.0, hsv[:, 1] * 100.0 / 255.0, hsv[:, 2] * 100.0 / 255.0], 1)
-        names = ('h', 's', 'v')
     out = {}
-    for i, n in enumerate(names):
-        lo, hi = np.percentile(vals[:, i], [2, 98])
+    if kind == 'RGBRange':
+        for i, n in enumerate(('r', 'g', 'b')):
+            lo, hi = np.percentile(px[:, i].astype(float), PICK_PERCENTILES)
+            out[f'{n}_min'], out[f'{n}_max'] = round(float(lo), 1), round(float(hi), 1)
+        return out
+    hsv = cv2.cvtColor(px.reshape(-1, 1, 3), cv2.COLOR_RGB2HSV).reshape(-1, 3)
+    has_hue = (hsv[:, 1] > 0) & (hsv[:, 2] > 0)
+    out['h_min'], out['h_max'] = _hue_range(hsv[has_hue, 0])
+    for i, n in ((1, 's'), (2, 'v')):
+        lo, hi = np.percentile(hsv[:, i].astype(float) * 100.0 / 255.0, PICK_PERCENTILES)
         out[f'{n}_min'], out[f'{n}_max'] = round(float(lo), 1), round(float(hi), 1)
     return out
 
@@ -249,9 +297,12 @@ class _PickView(QGraphicsView):
     select a rectangle (a click selects a 5x5 px square). Rectangles are in
     image pixels."""
     picked = Signal(QRectF, bool)   # rect in image px, add (Shift held)
+    hovered = Signal(QPointF)       # mouse position in image px (sampler)
 
     def __init__(self, pixmap: QPixmap):
         super().__init__()
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
         self.setScene(QGraphicsScene(self))
         self.item = self.scene().addPixmap(pixmap)
         self.overlay = self.scene().addPixmap(QPixmap())
@@ -283,6 +334,7 @@ class _PickView(QGraphicsView):
             self._live.setZValue(2)
 
     def mouseMoveEvent(self, e) -> None:
+        self.hovered.emit(self.mapToScene(e.position().toPoint()))
         if self._pan is not None:
             d = e.position().toPoint() - self._pan
             self._pan = e.position().toPoint()
@@ -359,6 +411,20 @@ class PickFromImageDialog(QDialog):
         bar.addStretch(1)
         v.addLayout(bar)
         v.addWidget(self.view, 1)
+        # colour sampler: the pixel under the mouse
+        samp = QHBoxLayout()
+        self.sample_swatch = QLabel()
+        self.sample_swatch.setFixedSize(26, 26)
+        self.sample_swatch.setStyleSheet('background: #444; border: 1px solid #888')
+        samp.addWidget(self.sample_swatch)
+        self.sample_label = QLabel('Move the mouse over the image to read a pixel.')
+        self.sample_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.sample_label.setStyleSheet('font-family: Consolas, monospace')
+        self.sample_label.setToolTip('HSV in the config scale (H 0–360°, S/V 0–100%), measured the same way '
+                                     'the pipeline measures it, so it can be typed straight into a range.')
+        samp.addWidget(self.sample_label, 1)
+        v.addLayout(samp)
+        self.view.hovered.connect(self.sample)
         sw = QHBoxLayout()
         self.swatches: dict[str, QLabel] = {}
         for key, title in (('min', 'Range min'), ('mean', 'Selection mean'), ('max', 'Range max')):
@@ -464,6 +530,20 @@ class PickFromImageDialog(QDialog):
         self.use_btn.setEnabled(True)
         self._update_overlay()
 
+    def sample(self, p: QPointF) -> None:
+        """Show the pixel at image position p (what hovering does)."""
+        h, w = self.array.shape[:2]
+        x, y = int(math.floor(p.x())), int(math.floor(p.y()))
+        if not (0 <= x < w and 0 <= y < h):
+            self.sample_label.setText('(outside the image)')
+            self.sample_swatch.setStyleSheet('background: #444; border: 1px solid #888')
+            return
+        r, g, b = (int(c) for c in self.array[y, x])
+        hh, ss, vv = pixel_hsv(r, g, b)
+        self.sample_label.setText(f'x {x:>5}  y {y:>5}    RGB {r:>3}, {g:>3}, {b:>3}    '
+                                  f'HSV {hh:5.1f}°, {ss:5.1f}%, {vv:5.1f}%    #{r:02x}{g:02x}{b:02x}')
+        self.sample_swatch.setStyleSheet(f'background: #{r:02x}{g:02x}{b:02x}; border: 1px solid #888')
+
     def _update_overlay(self) -> None:
         if not (self.show_mask.isChecked() and self.result_range and self.cls is not None):
             self.view.overlay.setPixmap(QPixmap())
@@ -509,7 +589,11 @@ class RangeEditor(Editor):
                 b.setRange(0, top)
                 b.setDecimals(1 if self.kind == 'HSVRange' else 0)
                 b.setKeyboardTracking(False)
-                b.setToolTip(f'{label} {end} (0–{top:g}{unit})')
+                tip = f'{label} {end} (0–{top:g}{unit})'
+                if ch == 'h':
+                    tip += ('\nHue is a circle (0° = 360° = red). H min > H max wraps through red: '
+                            '340–20 is 340–360 plus 0–20.')
+                b.setToolTip(tip)
                 b.valueChanged.connect(self.changed)
                 b.valueChanged.connect(self._paint_swatch)
                 self.boxes[f'{ch}_{end}'] = b

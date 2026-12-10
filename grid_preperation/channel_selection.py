@@ -59,7 +59,7 @@ def _background_rgb_for(detection: DetectionConfig) -> tuple[int, int, int]:
         r = detection.substrate_rgb_range
         return (round((r.r_min + r.r_max) / 2), round((r.g_min + r.g_max) / 2), round((r.b_min + r.b_max) / 2))
     s = detection.substrate_hsv_range
-    h_mid = (s.h_min + s.h_max) / 2
+    h_mid = s.h_mid()  # circular: a range wrapping through red has its middle near 0deg
     s_mid = (s.s_min + s.s_max) / 2
     v_mid = (s.v_min + s.v_max) / 2
     hue_cv = max(0, min(179, round(h_mid / 2)))

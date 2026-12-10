@@ -55,6 +55,11 @@ class HSVRange:
       Value      : [0, 100]  (0=black, 100=bright)
 
     Used for both substrate detection and target color scoring.
+
+    Hue is a circle: h_min > h_max means the range WRAPS through red (0deg),
+    e.g. h_min=340, h_max=20 is 340..360 plus 0..20. That is how a red or
+    pink colour is written; h_min=20, h_max=340 would instead be every hue
+    EXCEPT red.
     """
     h_min: float = 0.0
     h_max: float = 360.0
@@ -65,11 +70,9 @@ class HSVRange:
 
     def to_opencv_bounds(self) -> tuple[np.ndarray, np.ndarray]:
         """(lower, upper) uint8 arrays in OpenCV's own H:0-179/S:0-255/
-        V:0-255 scale, ready for cv2.inRange. Does NOT handle a
-        hue range that wraps past 0/360 (e.g. h_min=350, h_max=10) --
-        none of this codebase's real ranges need that; a single
-        cv2.inRange call assumes h_min <= h_max in OpenCV's own 0-179
-        space too, same as before this class stored the common scale.
+        V:0-255 scale, ready for cv2.inRange. For a hue range that wraps
+        (h_min > h_max, see the class docstring) lower H > upper H, which a
+        single cv2.inRange call can't use -- in_range() splits it in two.
         Clamped, not modular, at the top end -- 360deg means "the same hue
         as 0deg" physically, but clamping to OpenCV's real max index (179)
         instead of wrapping to 0 is what makes h_min=0/h_max=360 (the
@@ -90,7 +93,20 @@ class HSVRange:
         """uint8 mask (255 = inside) of the BGR image's pixels in this range."""
         import cv2
         lower, upper = self.to_opencv_bounds()
-        return cv2.inRange(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV), lower, upper)
+        hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+        if self.h_min <= self.h_max:
+            return cv2.inRange(hsv, lower, upper)
+        # wraps through red: [h_min, 179] or [0, h_max]
+        top = cv2.inRange(hsv, lower, np.array([179, upper[1], upper[2]], dtype=np.uint8))
+        bottom = cv2.inRange(hsv, np.array([0, lower[1], lower[2]], dtype=np.uint8), upper)
+        return cv2.bitwise_or(top, bottom)
+
+    def h_mid(self) -> float:
+        """Middle hue of the range in degrees, going the range's own way
+        round the hue circle (through 0deg when it wraps)."""
+        if self.h_min <= self.h_max:
+            return (self.h_min + self.h_max) / 2
+        return ((self.h_min + self.h_max + 360) / 2) % 360
 
 
 @dataclass
