@@ -129,7 +129,7 @@ def make_template(v: np.ndarray, crop: tuple[int, int, int, int], t: int | None 
 
 
 def test_marker_template(image_path: Path, grid_cfg, detection_cfg_path: Path | None = None,
-                         template: np.ndarray | None = None) -> dict:
+                         template: np.ndarray | None = None, overrides: dict | None = None) -> dict:
     """Run grid prep's marker detection (markers.find_top_markers) on one
     image with grid_cfg -- with `template` (an array, e.g. one being made)
     in place of grid_cfg's marker_template_path when given.
@@ -149,6 +149,8 @@ def test_marker_template(image_path: Path, grid_cfg, detection_cfg_path: Path | 
             cfg = dataclasses.replace(grid_cfg, marker_template_path=str(tmp))
         else:
             cfg = grid_cfg
+        if overrides:
+            cfg = dataclasses.replace(cfg, **overrides)
         try:
             tpl = template if template is not None else markers._load_template(cfg).astype(np.uint8)
         except Exception as e:  # noqa: BLE001 -- missing / unreadable template file
@@ -175,6 +177,8 @@ def test_marker_template(image_path: Path, grid_cfg, detection_cfg_path: Path | 
         if tmp is not None:
             markers._template_cache.pop(tmp, None)
             markers._template_core_offset_cache.pop(tmp, None)
+            for k in [k for k in markers._marker_part_cache if k[0] == tmp]:
+                markers._marker_part_cache.pop(k, None)
             tmp.unlink(missing_ok=True)
     if out['best_corr'] is not None:
         good = out['best_corr'] >= out['threshold']
@@ -204,6 +208,25 @@ def marker_closeup(bgr: np.ndarray, p, colour, half: int = 50, zoom: int = 4) ->
     cv2.line(big, (c - a, c), (c + a, c), colour, 1)
     cv2.line(big, (c, c - a), (c, c + a), colour, 1)
     return big
+
+
+class _ClickLabel(QLabel):
+    """The template preview: a click reports the point in template pixels."""
+    clicked = Signal(float, float)
+
+    def __init__(self):
+        super().__init__()
+        self.scale = 1.0          # preview px per template px (set with the pixmap)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def mousePressEvent(self, e) -> None:
+        pm = self.pixmap()
+        if e.button() != Qt.MouseButton.LeftButton or pm is None or pm.isNull():
+            return super().mousePressEvent(e)
+        ox, oy = (self.width() - pm.width()) / 2, (self.height() - pm.height()) / 2   # centred pixmap
+        x, y = (e.position().x() - ox) / self.scale, (e.position().y() - oy) / self.scale
+        if 0 <= x <= pm.width() / self.scale and 0 <= y <= pm.height() / self.scale:
+            self.clicked.emit(x, y)
 
 
 class _ImageView(QGraphicsView):
@@ -420,6 +443,7 @@ class MarkerTemplateDialog(QDialog):
         self.crop: tuple[int, int, int, int] | None = None
         self.template: np.ndarray | None = None
         self.core: tuple[float, float] | None = None
+        self.center_manual: tuple[float, float] | None = None   # marker position set by hand (template px)
         self.saved_path: Path | None = None
         self.removed: list[tuple[int, int]] = []    # clicked-away regions (points in selection px)
         self.erased: np.ndarray | None = None       # hand-erased pixels, selection-sized, 255 = erased
@@ -602,11 +626,32 @@ class MarkerTemplateDialog(QDialog):
         # the template (steps 3 and 4)
         self.template_box = QGroupBox('Template')
         v4 = QVBoxLayout(self.template_box)
-        self.preview = QLabel()
+        self.preview = _ClickLabel()
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setMinimumHeight(230)
         self.preview.setStyleSheet('background: #303030; color: #ddd')
+        self.preview.setToolTip('Click to put the marker position (red +) there, e.g. where two squares touch.')
+        self.preview.clicked.connect(self.set_center)
         v4.addWidget(self.preview)
+        crow = QHBoxLayout()
+        crow.addWidget(QLabel('Marker position'))
+        self.center_x = QDoubleSpinBox()
+        self.center_y = QDoubleSpinBox()
+        for sb, name in ((self.center_x, 'x'), (self.center_y, 'y')):
+            sb.setDecimals(1)
+            sb.setSingleStep(0.5)
+            sb.setRange(0, 10000)
+            sb.setPrefix(f'{name} ')
+            sb.setSuffix(' px')
+            sb.setToolTip('The point the pipeline reports as the marker position, in template pixels.')
+            sb.valueChanged.connect(self._center_spin_changed)
+            crow.addWidget(sb)
+        self.center_auto_btn = QPushButton('Automatic')
+        self.center_auto_btn.setToolTip('Back to the automatic position: the centre of the most square solid part.')
+        self.center_auto_btn.clicked.connect(lambda: self.set_center(None))
+        crow.addWidget(self.center_auto_btn)
+        crow.addStretch(1)
+        v4.addLayout(crow)
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -745,6 +790,7 @@ class MarkerTemplateDialog(QDialog):
         self.removed = []
         self.erased = np.zeros((y1 - y0, x1 - x0), np.uint8)
         self._undo = []
+        self.center_manual = None
         self.crop_info.setText(f'Selected {x1 - x0} × {y1 - y0} px at ({x0}, {y0}). <b>Next</b> to threshold it, '
                                'or drag again.')
         self._update_nav()
@@ -916,15 +962,18 @@ class MarkerTemplateDialog(QDialog):
         if not self.template.any():
             lines.append("<span style='color:#c62828'>The template is empty: the marker is not in the mask "
                          "(try Invert or a manual threshold).</span>")
-        elif self.core is None:
-            lines.append("<span style='color:#c62828'>No solid core found. The pipeline needs the marker's core to "
-                         "survive a 9 px erosion, i.e. be roughly 10 px or more across in the template — check the "
-                         "mask and the scale.</span>")
+        elif self.marker_point() is None:
+            lines.append("<span style='color:#c62828'>No solid core found, so no automatic marker position. Click "
+                         "the template to set it by hand, or check the mask and the scale (the automatic position "
+                         "needs a solid part roughly 10 px or more across).</span>")
         else:
             ok = True
-            cx, cy = self.core
-            lines.append(f"Core (red +) at ({cx:.1f}, {cy:.1f}) px, ({cx - tw / 2:+.1f}, {cy - th / 2:+.1f}) px "
-                         'from the centre (grey +). The pipeline reports this point as the marker position.')
+            cx, cy = self.marker_point()
+            how = ('set by hand; the pipeline then refines by matching the marker part around it '
+                   '(marker_refine_mode marker_part)' if self.center_manual is not None
+                   else 'automatic: the centre of the most square solid part. Click the template to choose it')
+            lines.append(f"Marker position (red +) at ({cx:.1f}, {cy:.1f}) px, ({cx - tw / 2:+.1f}, {cy - th / 2:+.1f}) "
+                         f'px from the centre (grey +): {how}.')
             if (self.template[0].any() or self.template[-1].any() or self.template[:, 0].any()
                     or self.template[:, -1].any()):
                 lines.append("<span style='color:#b26a00'>Something touches the rectangle edge: if an arm is cut, "
@@ -932,6 +981,7 @@ class MarkerTemplateDialog(QDialog):
         self.save_btn.setEnabled(ok)
         self.test_btn.setEnabled(ok)
         self.status.setText('<br>'.join(lines))
+        self._sync_center_spins()
 
     def _show_template(self) -> None:
         tpl = cv2.cvtColor(self.template, cv2.COLOR_GRAY2BGR)
@@ -939,7 +989,8 @@ class MarkerTemplateDialog(QDialog):
         s = min(380 / tw, 220 / th, 4.0)
         big = cv2.resize(tpl, (max(1, round(tw * s)), max(1, round(th * s))), interpolation=cv2.INTER_NEAREST)
         a = 9
-        for pt, col in (((tw / 2, th / 2), (160, 160, 160)), (self.core, (53, 57, 229))):
+        self.preview.scale = s
+        for pt, col in (((tw / 2, th / 2), (160, 160, 160)), (self.marker_point(), (53, 57, 229))):
             if pt is None:       # no core found: nothing to mark
                 continue
             cx, cy = pt
@@ -947,6 +998,50 @@ class MarkerTemplateDialog(QDialog):
             cv2.line(big, (X - a, Y), (X + a, Y), col, 2)
             cv2.line(big, (X, Y - a), (X, Y + a), col, 2)
         self.preview.setPixmap(QPixmap.fromImage(bgr_to_qimage(big)))
+
+    # ------------------------------------------------------ marker position --
+
+    def marker_point(self) -> tuple[float, float] | None:
+        """The marker position in the template: set by hand, else automatic."""
+        return self.center_manual if self.center_manual is not None else self.core
+
+    def set_center(self, x=None, y=None) -> None:
+        """Set the marker position by hand (template px); None = automatic."""
+        if x is None or self.template is None:
+            self.center_manual = None
+        else:
+            th, tw = self.template.shape
+            self.center_manual = (round(min(max(float(x), 0.0), tw), 1), round(min(max(float(y), 0.0), th), 1))
+        self.update_preview()
+
+    def _center_spin_changed(self) -> None:
+        if getattr(self, '_syncing', False) or self.template is None:
+            return
+        self.set_center(self.center_x.value(), self.center_y.value())
+
+    def _sync_center_spins(self) -> None:
+        self._syncing = True
+        try:
+            pt = self.marker_point()
+            if self.template is not None:
+                th, tw = self.template.shape
+                self.center_x.setMaximum(tw)
+                self.center_y.setMaximum(th)
+            for sb, val in ((self.center_x, pt[0] if pt else 0.0), (self.center_y, pt[1] if pt else 0.0)):
+                sb.setValue(val)
+                sb.setEnabled(self.template is not None)
+            self.center_auto_btn.setEnabled(self.center_manual is not None)
+        finally:
+            self._syncing = False
+
+    def config_changes(self) -> dict:
+        """Grid-prep values that go with this template besides its path: the
+        marker position (None = automatic) and, when it was set by hand, the
+        refine mode that keeps it."""
+        if self.center_manual is None:
+            return {'marker_template_center_px': None}
+        return {'marker_template_center_px': [float(self.center_manual[0]), float(self.center_manual[1])],
+                'marker_refine_mode': 'marker_part'}
 
     # ----------------------------------------------------------- test, save --
 
@@ -956,7 +1051,8 @@ class MarkerTemplateDialog(QDialog):
         if self.template is None or self.grid_cfg is None:
             return {'ok': False, 'left': None, 'right': None, 'spacing_px': None, 'best_corr': None,
                     'text': 'No template or no grid-prep config.'}
-        return test_marker_template(image_path, self.grid_cfg, self.detection_cfg_path, self.template)
+        return test_marker_template(image_path, self.grid_cfg, self.detection_cfg_path, self.template,
+                                    overrides=self.config_changes())
 
     def _test_dialog(self) -> None:
         start = str(self.dataset_dir or self.image_path or REPO)
@@ -989,7 +1085,7 @@ class MarkerTemplateDialog(QDialog):
         self.saved_path = Path(out)
 
     def _save_dialog(self) -> None:
-        if self.template is None or self.core is None:
+        if self.template is None or self.marker_point() is None:
             return
         start = str(TEMPLATE_DIR / self.default_name)
         p, _ = QFileDialog.getSaveFileName(self, 'Save marker template', start, 'PNG (*.png)')

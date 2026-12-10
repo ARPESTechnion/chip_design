@@ -142,34 +142,41 @@ class MainWindow(QMainWindow):
         self.chip_tab.load_mask(None)
         return True
 
-    def use_marker_template(self, path, confirm: bool = True) -> bool:
+    def use_marker_template(self, path, extra: dict | None = None, confirm: bool = True) -> bool:
         """Make a PNG made with "Make marker template…" the profile's
         marker_template_path (relative to grid_preperation/, where the
-        pipeline looks for it)."""
+        pipeline looks for it), with the values that go with it (extra: the
+        marker position set in the maker, and the refine mode that keeps it)."""
         from .marker_template_dialog import config_value
         if path is None:
             return False
-        return self._set_grid_value(
-            'marker_template_path', config_value(Path(path)), 'Use the new marker template',
+        changes = {'marker_template_path': config_value(Path(path)), **(extra or {})}
+        return self._set_grid_values(
+            changes, 'Use the new marker template',
             'Marker detection in grid prep will match this template on every image of the profile.', confirm)
 
-    def _set_grid_value(self, key: str, value: str, title: str, why: str, confirm: bool = True) -> bool:
-        """Set one grid-prep value. Saved straight into the config file
-        (merge-save) unless that form has unsaved edits: then it becomes one
-        more edit there, saved with the rest."""
+    def _set_grid_value(self, key: str, value, title: str, why: str, confirm: bool = True) -> bool:
+        return self._set_grid_values({key: value}, title, why, confirm)
+
+    def _set_grid_values(self, changes: dict, title: str, why: str, confirm: bool = True) -> bool:
+        """Set grid-prep values. Saved straight into the config file
+        (merge-save) unless that form has unsaved edits: then they become more
+        edits there, saved with the rest."""
         form = self.configs.forms['grid']
         if form.path is None:
             return False
+        listing = '\n'.join(f'{k} = {v}' for k, v in changes.items())
         if form.changes():
-            form.rows[key].editor.set_value(value)
-            QMessageBox.information(self, title, f"{key} = {value}\n\nSet in the grid-prep form, together with "
+            for k, v in changes.items():
+                form.rows[k].editor.set_value(v)
+            QMessageBox.information(self, title, f"{listing}\n\nSet in the grid-prep form, together with "
                                     "your other unsaved edits there: Save to keep it.")
             return True
         if confirm and QMessageBox.question(
-                self, title, f"Save {key} = {value}\ninto {form.path.name}?\n\n{why}"
+                self, title, f"Save into {form.path.name}:\n{listing}\n\n{why}"
         ) != QMessageBox.StandardButton.Yes:
             return False
-        merge_save(form.path, {key: value}, validate=form.cls.load)
+        merge_save(form.path, changes, validate=form.cls.load)
         form.load(form.path)
         self._refresh_chip()
         return True

@@ -161,6 +161,47 @@ class TestMakeTemplate(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_marker_position_by_hand(self):
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtTest import QTest
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            path = tmp / 'grid.png'
+            cv2.imwrite(str(path), synthetic())
+            dlg = MarkerTemplateDialog(None, CifExportConfig(), image=path)
+            dlg.set_crop(130, 90, 140, 120)
+            auto = dlg.core
+            self.assertEqual(dlg.marker_point(), auto)
+            self.assertEqual(dlg.config_changes(), {'marker_template_center_px': None})
+            self.assertFalse(dlg.center_auto_btn.isEnabled())
+            dlg.set_center(20, 30.04)
+            self.assertEqual(dlg.marker_point(), (20.0, 30.0))
+            self.assertEqual((dlg.center_x.value(), dlg.center_y.value()), (20.0, 30.0))
+            self.assertEqual(dlg.config_changes(), {'marker_template_center_px': [20.0, 30.0],
+                                                    'marker_refine_mode': 'marker_part'})
+            self.assertTrue(dlg.save_btn.isEnabled())
+            dlg.center_x.setValue(25.5)                                  # the boxes set it too
+            self.assertEqual(dlg.marker_point(), (25.5, 30.0))
+            # a click on the preview, in template px
+            dlg.go_to(3)
+            dlg.show()
+            QApplication.processEvents()
+            pm = dlg.preview.pixmap()
+            ox, oy = (dlg.preview.width() - pm.width()) / 2, (dlg.preview.height() - pm.height()) / 2
+            s = dlg.preview.scale
+            QTest.mouseClick(dlg.preview, Qt.MouseButton.LeftButton, pos=QPoint(round(ox + 40 * s), round(oy + 50 * s)))
+            x, y = dlg.marker_point()
+            self.assertAlmostEqual(x, 40, delta=1)
+            self.assertAlmostEqual(y, 50, delta=1)
+            dlg.center_auto_btn.click()
+            self.assertEqual(dlg.marker_point(), auto)
+            dlg.set_center(10, 10)
+            dlg.set_crop(130, 90, 140, 110)                              # a new selection: automatic again
+            self.assertIsNone(dlg.center_manual)
+            dlg.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     @staticmethod
     def _bridged() -> np.ndarray:
         """synthetic() with a letter INSIDE the crop that touches the right arm
@@ -303,6 +344,16 @@ class TestUseMarkerTemplate(unittest.TestCase):
             self.assertEqual(after, old)
             editor = win.configs.forms['grid'].rows['marker_template_path'].editor
             self.assertEqual(editor.base, TEMPLATE_DIR)       # the form's "…" picks relative to grid_preperation/
+            # with a marker position set by hand in the maker: saved with it, and the refine mode that keeps it
+            self.assertTrue(win.use_marker_template(
+                TEMPLATE_DIR / 'crosshair_template.png',
+                {'marker_template_center_px': [12.5, 40.0], 'marker_refine_mode': 'marker_part'}, confirm=False))
+            saved = json.loads(grid_file.read_text())
+            self.assertEqual(saved['marker_template_center_px'], [12.5, 40.0])
+            self.assertEqual(saved['marker_refine_mode'], 'marker_part')
+            self.assertTrue(win.use_marker_template(TEMPLATE_DIR / 'crosshair_template.png',
+                                                    {'marker_template_center_px': None}, confirm=False))
+            self.assertIsNone(json.loads(grid_file.read_text())['marker_template_center_px'])
         finally:
             win.deleteLater()
             shutil.rmtree(tmp, ignore_errors=True)

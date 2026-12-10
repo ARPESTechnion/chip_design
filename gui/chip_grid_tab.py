@@ -131,7 +131,7 @@ def layer_path(layer) -> QPainterPath:
 
 class ChipGridTab(QWidget):
     use_template_requested = Signal(object)   # path of a CIF to make the profile's template
-    marker_template_requested = Signal(object)   # path of a PNG to make the profile's marker template
+    marker_template_requested = Signal(object, object)   # PNG path, other grid-prep values that go with it
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -315,7 +315,7 @@ class ChipGridTab(QWidget):
         dlg = MarkerTemplateDialog(self, self.grid_cfg, det, self.image_folder, name=name)
         if dlg.exec() and dlg.saved_path is not None and self.profile is not None:
             # made for this profile: the main window offers to set marker_template_path
-            self.marker_template_requested.emit(dlg.saved_path)
+            self.marker_template_requested.emit(dlg.saved_path, dlg.config_changes())
 
     def _test_marker_template(self) -> None:
         from .marker_test_dialog import MarkerTestDialog
