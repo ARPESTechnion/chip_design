@@ -1,8 +1,11 @@
 """
 FlakeForge GUI: main window.
 
-    python -m gui [--config config/<profile>.json]
-    python all_code.py --gui [--config config/<profile>.json]
+    python -m gui [--config config/<profile>.json] [--input_folder DIR] [--output DIR]
+    python all_code.py --gui [--config config/<profile>.json] [--input_folder DIR] [--output DIR]
+
+--input_folder / --output fill the Run tab as if chosen there: the input
+folder is saved into the profile and the other tabs open it.
 
 The GUI is a front end only: it runs all_code.py as a subprocess and edits
 the same config files. The pipeline never imports this package, so it still
@@ -32,7 +35,8 @@ from .run_tab import RunTab  # noqa: E402
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, profile: Path | None = None):
+    def __init__(self, profile: Path | None = None, input_folder: Path | None = None,
+                 output_folder: Path | None = None):
         super().__init__()
         self.setWindowTitle('FlakeForge')
         self.resize(1400, 860)
@@ -75,6 +79,14 @@ class MainWindow(QMainWindow):
             form.edited.connect(self._refresh_chip)
             form.dirty_changed.connect(self._refresh_chip)
         self._on_profile_changed(self.run_tab.profile)
+        # command-line folders: exactly as if chosen in the Run tab (output first, so an
+        # explicit --output is not replaced by the automatic <input>/pipeline_results)
+        if output_folder is not None:
+            self.run_tab.output_edit.setText(str(output_folder))
+            self.run_tab.commit_output()
+        if input_folder is not None:
+            self.run_tab.input_edit.setText(str(input_folder))
+            self.run_tab.commit_input()
 
     def _mark_tab(self, stage: str, dirty: bool) -> None:
         page = self.configs.pages[stage]
@@ -195,13 +207,23 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
-def main(profile: Path | str | None = None, argv: list[str] | None = None) -> int:
-    if profile is None and argv is not None:
+def main(profile: Path | str | None = None, argv: list[str] | None = None,
+         input_folder: Path | str | None = None, output_folder: Path | str | None = None) -> int:
+    if argv is not None:
         ap = argparse.ArgumentParser(prog='python -m gui')
         ap.add_argument('--config', '-c', type=Path, default=None, help='Profile to preselect (config/<name>.json).')
-        profile = ap.parse_args(argv).config
+        ap.add_argument('--input_folder', type=Path, default=None,
+                        help='Input images: shown in the Run tab and saved into the profile.')
+        ap.add_argument('--output', '-o', type=Path, default=None, dest='output_folder',
+                        help='Output folder: shown in the Run tab and remembered for the profile.')
+        args = ap.parse_args(argv)
+        profile = profile or args.config
+        input_folder = input_folder or args.input_folder
+        output_folder = output_folder or args.output_folder
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName('FlakeForge')
-    win = MainWindow(Path(profile) if profile else None)
+    win = MainWindow(Path(profile) if profile else None,
+                     Path(input_folder) if input_folder else None,
+                     Path(output_folder) if output_folder else None)
     win.show()
     return app.exec()

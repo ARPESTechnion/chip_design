@@ -118,6 +118,33 @@ class TestInputFolder(unittest.TestCase):
                 form.load(form.path) if form.path else None
             win.close()
 
+    def test_command_line_folders(self):
+        """python all_code.py --gui --config P --input_folder D --output O"""
+        from gui.app import MainWindow
+        folder = _image_folder(self.tmp, 'cli images', 2)
+        out = self.tmp / 'cli out'
+        win = MainWindow(self.profile, folder, out)
+        try:
+            self.assertEqual(Path(win.run_tab.input_edit.text()), folder)
+            self.assertEqual(Path(win.run_tab.output_edit.text()), out)       # explicit --output kept
+            self.assertEqual(Path(self._saved()['input_folder']), folder)     # saved into the profile
+            self.assertEqual(win.detect_tab.folder, folder)
+            self.assertEqual(win.detect_tab.image_combo.count(), 2)
+        finally:
+            win.close()
+        again = MainWindow(self.profile)                                       # next start, no arguments
+        try:
+            self.assertEqual(Path(again.run_tab.input_edit.text()), folder)
+            self.assertEqual(again.detect_tab.folder, folder)
+        finally:
+            again.close()
+
+    def test_gui_command_line_options_exist(self):
+        import subprocess
+        for cmd in ([sys.executable, '-m', 'gui', '--help'], [sys.executable, 'all_code.py', '--help']):
+            out = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=120).stdout
+            self.assertIn('--input_folder', out, cmd)
+
 
 if __name__ == '__main__':
     unittest.main()

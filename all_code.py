@@ -33,6 +33,8 @@ Usage examples:
 
   # Open the GUI instead (needs PySide6; the pipeline itself never does)
   python all_code.py --gui --config config/TS34001.json
+  # ... with the Run tab's folders filled in (the input folder is saved into the profile)
+  python all_code.py --gui --config config/TS34001.json --input_folder "flakes/TS34001/Post Exfo"
 
 Each stage's own settings (color ranges, marker thresholds, channels_model
 paths, contact geometry, etc.) live in that stage's own config file -- see
@@ -177,7 +179,8 @@ def _build_parser() -> argparse.ArgumentParser:
                          'Default: detection (the full pipeline).')
     p.add_argument('--gui', action='store_true',
                     help='Open the FlakeForge GUI (needs PySide6) with this --config preselected, '
-                         'instead of running headless.')
+                         'instead of running headless. --input_folder / --output fill its Run tab '
+                         '(the input folder is saved into the profile).')
     return p
 
 
@@ -500,7 +503,9 @@ def main() -> None:
             from gui.app import main as gui_main
         except ImportError as e:
             parser.error(f"--gui needs PySide6 ({e}); install it with: python -m pip install PySide6")
-        raise SystemExit(gui_main(profile=args.config if args.config.exists() else None))
+        # --input_folder / --output fill the GUI's Run tab (the input folder is saved into the profile)
+        raise SystemExit(gui_main(profile=args.config if args.config.exists() else None,
+                                  input_folder=args.input_folder, output_folder=args.output_folder))
 
     pipeline_config = (
         PipelineConfig.load(args.config) if args.config.exists() else PipelineConfig()
