@@ -2,15 +2,18 @@
 Filename-driven, 2-marker pixel<->um calibration.
 
 No OCR anywhere: the left (filename-derived) marker's grid ID is decoded via
-the placement grid formula (see config.grid_pitch_um / placement_x_offset_um
-/ placement_y_offset_um) to anchor the image's absolute position. The right
+the placement grid formula (marker = grid_origin_um + col * grid_column_step_um
++ row * grid_row_step_um; by default grid_pitch_um / placement_x_offset_um /
+placement_y_offset_um with columns right and rows down, see
+CifExportConfig.grid_vectors) to anchor the image's absolute position. The right
 marker's grid ID is inferred from `MarkerPair.direction` -- by default the
 next column letter, same row, one grid step over ('col+1'), but see
 second_marker_id for the other supported directions (e.g. a vertically-
 arranged pair, set via grid_preperation.ui's marker-direction toggle for a
 real image where the two crosshairs are stacked rather than side by side).
 Scale and rotation both come from the two detected marker pixel positions:
-the real-world distance between them is exactly config.grid_pitch_um (one
+the real-world vector between them is the grid formula's (one column step
+for 'col+1'; config.grid_pitch_um on the classic grid) (one
 shared grid — confirmed by the user that adjacent markers, e.g. AA to AB,
 are 200um apart, and the master template uses that same grid pitch).
 
@@ -51,11 +54,12 @@ def _grid_id_to_indices(grid_id: str) -> tuple[int, int]:
 
 
 def _placement_um(grid_id: str, config: CifExportConfig) -> tuple[float, float]:
-    """Absolute (X_um, Y_um) of a named grid cell on the master template."""
+    """Absolute (X_um, Y_um) of a named grid cell on the master template:
+    grid_origin_um + col * grid_column_step_um + row * grid_row_step_um
+    (CifExportConfig.grid_vectors; by default the classic
+    X = placement_x_offset_um + col * pitch, Y = placement_y_offset_um - row * pitch)."""
     row_idx, col_idx = _grid_id_to_indices(grid_id)
-    x_um = config.placement_x_offset_um + col_idx * config.grid_pitch_um
-    y_um = config.placement_y_offset_um - row_idx * config.grid_pitch_um
-    return x_um, y_um
+    return config.grid_marker_um(row_idx, col_idx)
 
 
 def left_id_from_filename(image_path: str | Path) -> str:

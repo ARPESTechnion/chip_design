@@ -245,8 +245,9 @@ it; close that window (or **Back to the tab**) to bring it back.
 
 The view shows the marker grid that
 calibration and placement assume, drawn from the profile's configs. It shows
-the 25 × 25 grid IDs at `grid_pitch_um`, column/row A at
-`placement_x_offset_um` / `placement_y_offset_um`, the chip edges read from
+the 25 × 25 grid IDs where the grid formula puts them (`grid_origin_um` and
+the column / row steps, or the classic `grid_pitch_um` with column/row A at
+`placement_x_offset_um` / `placement_y_offset_um`), the chip edges read from
 the template CIF and the contact keep-out (`chip_border_margin_um`, from the
 contacts config). Hovering shows a grid ID and its chip coordinate, which is
 where an image with that name is placed. Also shown: the crosshair template
@@ -501,7 +502,32 @@ folder and every run's placements are spliced into that copy.
   — the real-world spacing between adjacent grid markers (e.g. AA to AB) and
   where grid column/row 'A' sits on your master template. These must match
   your actual chip layout, not a printed scale-bar overlay on the images —
-  wrong values here silently misplace every flake.
+  wrong values here silently misplace every flake. They describe the classic
+  grid: columns go right, rows go **down**, the same pitch both ways.
+- **`grid_origin_um`**, **`grid_column_step_um`**, **`grid_row_step_um`** — the
+  general grid, for any chip the classic one does not fit. Each is an `[x, y]`
+  pair in µm, or `null` to use the classic values above:
+
+  ```
+  marker(row, col) = grid_origin_um + col × grid_column_step_um + row × grid_row_step_um
+  ```
+
+  where a grid ID is *row letter, column letter* (A = 0), `grid_origin_um` is
+  marker AA, `grid_column_step_um` goes from AA to AB and `grid_row_step_um`
+  from AA to BA. The classic grid is `[placement_x_offset_um,
+  placement_y_offset_um]`, `[grid_pitch_um, 0]`, `[0, -grid_pitch_um]`. Rows
+  that go **up** (row A at the bottom, as on JJ0001) are `grid_row_step_um:
+  [0, 200]`; different pitches along the two axes, or a grid rotated on the
+  chip, are just other vectors. Calibration takes scale and rotation from the
+  two markers' positions given by this formula, so nothing else changes. The
+  images must not be mirrored relative to the chip (two markers cannot tell).
+  Example, JJ0001's lower-left grid (AA at x = y = 1100 µm, rows going up):
+
+  ```json
+  "grid_origin_um": [1100, 1100],
+  "grid_column_step_um": [200, 0],
+  "grid_row_step_um": [0, 200]
+  ```
 - **`crosshair_match_threshold`** — how confidently a shape must match the
   crosshair template to count as a marker. Lower it if real markers are
   being missed; raise it if noise is being picked up as a marker.

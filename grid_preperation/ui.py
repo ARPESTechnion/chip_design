@@ -534,4 +534,5 @@ def maybe_review_alignment(stages: list[MarkerStageResult], overrides_dir: str |
     scripted run never pops a GUI unless the config explicitly asked for it.
     """
     if getattr(config, 'interactive_alignment', False):
-        review_alignment(stages, overrides_dir, config.grid_pitch_um)
+        # the AA -> AB distance (grid_pitch_um on the classic grid), for the live scale readout
+        review_alignment(stages, overrides_dir, math.hypot(*config.grid_vectors()[1]))

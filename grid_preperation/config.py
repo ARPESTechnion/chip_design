@@ -125,6 +125,64 @@ class CifExportConfig:
     """Y (um) of grid row 'A' (idx 0). Y_um = placement_y_offset_um -
     row_idx * grid_pitch_um."""
 
+    # The general grid: where every marker is on the chip, as
+    #     marker(row, col) = grid_origin_um + col * grid_column_step_um + row * grid_row_step_um
+    # (row = the ID's first letter, col = its second; A = 0). Each is an
+    # [x, y] pair in um, or null for the classic grid above. Set them when a
+    # chip's grid is not "columns go right, rows go DOWN, same pitch both ways"
+    # -- e.g. JJ0001, whose rows go UP (row A at the bottom), or a grid with
+    # different pitches along the two axes, or one rotated on the chip.
+    # Calibration needs nothing else: it takes scale and rotation from the
+    # two markers' positions given by this formula (see
+    # calibration._placement_um / calibrate), whichever directions they are.
+    # The image itself is still assumed not mirrored relative to the chip
+    # (image Y down = chip Y up after rotation): two markers cannot tell a
+    # mirrored image apart.
+
+    grid_origin_um: Optional[list[float]] = None
+    """[x, y] (um) of marker AA. null = [placement_x_offset_um,
+    placement_y_offset_um]."""
+
+    grid_column_step_um: Optional[list[float]] = None
+    """[dx, dy] (um) from one column to the next (AA -> AB). null =
+    [grid_pitch_um, 0]: columns go right."""
+
+    grid_row_step_um: Optional[list[float]] = None
+    """[dx, dy] (um) from one row to the next (AA -> BA). null =
+    [0, -grid_pitch_um]: rows go down. [0, +pitch] for rows that go up."""
+
+    def grid_vectors(self) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float]]:
+        """(origin, column_step, row_step) of the grid, in um -- the general
+        fields where set, else the classic placement_*_offset_um / grid_pitch_um
+        ones. Raises ValueError for a malformed or degenerate grid."""
+        def pair(name: str, value, default: tuple[float, float]) -> tuple[float, float]:
+            if value is None:
+                return default
+            if len(value) != 2:
+                raise ValueError(f"{name} must be [x, y] (2 numbers), got {value!r}")
+            return float(value[0]), float(value[1])
+        origin = pair('grid_origin_um', self.grid_origin_um,
+                      (self.placement_x_offset_um, self.placement_y_offset_um))
+        col = pair('grid_column_step_um', self.grid_column_step_um, (self.grid_pitch_um, 0.0))
+        row = pair('grid_row_step_um', self.grid_row_step_um, (0.0, -self.grid_pitch_um))
+        if abs(col[0] * row[1] - col[1] * row[0]) < 1e-9:
+            raise ValueError(f"grid_column_step_um {list(col)} and grid_row_step_um {list(row)} are parallel "
+                             "(or zero): they must span the chip")
+        return origin, col, row
+
+    def grid_marker_um(self, row_idx: int, col_idx: int) -> tuple[float, float]:
+        """Absolute (X_um, Y_um) of the marker at (row_idx, col_idx)."""
+        (ox, oy), (cx, cy), (rx, ry) = self.grid_vectors()
+        return ox + col_idx * cx + row_idx * rx, oy + col_idx * cy + row_idx * ry
+
+    def grid_indices_at(self, x_um: float, y_um: float) -> tuple[float, float]:
+        """The inverse of grid_marker_um: (row, col) as floats -- round them
+        for the nearest marker."""
+        (ox, oy), (cx, cy), (rx, ry) = self.grid_vectors()
+        dx, dy = x_um - ox, y_um - oy
+        det = cx * ry - cy * rx
+        return (cx * dy - cy * dx) / det, (dx * ry - dy * rx) / det
+
     marker_search_top_fraction: float = 0.35
     """Only search this top fraction of the image height for crosshair markers
     — they are always the top 2 boxes."""
@@ -570,7 +628,9 @@ class CifExportConfig:
         with open(path) as f:
             data = json.load(f)
         data = {k: v for k, v in data.items() if not k.startswith('_')}
-        return cls(**data)
+        cfg = cls(**data)
+        cfg.grid_vectors()   # a malformed grid fails here, with the file named by the caller
+        return cfg
 
     def load_detection_config(self) -> DetectionConfig:
         """Load the referenced DetectionConfig (color/marker ranges)."""

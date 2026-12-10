@@ -3,9 +3,10 @@ Chip & grid view, beside the form in the Grid preparation tab: the marker
 grid that calibration and placement assume, drawn straight from the
 profile's configs (no image overlay; that is CleWin's job).
 
-- 25 x 25 grid (letters A..Y) at grid_pitch_um, with two-letter grid IDs:
-  X_um = placement_x_offset_um + col * pitch, Y_um = placement_y_offset_um - row * pitch
-  (grid_preperation.calibration._placement_um);
+- 25 x 25 grid (letters A..Y) with two-letter grid IDs (row letter, column
+  letter): marker = grid_origin_um + col * grid_column_step_um + row * grid_row_step_um,
+  by default X = placement_x_offset_um + col * pitch, Y = placement_y_offset_um - row * pitch
+  (CifExportConfig.grid_vectors, grid_preperation.calibration._placement_um);
 - chip bounds from the template CIF (contact_placement.cif_export.chip_bounds_from_cif)
   and the contact keep-out margin (chip_border_margin_um);
 - the crosshair template with its measured core offset (markers._template_core_offset);
@@ -24,6 +25,7 @@ The view follows the grid-prep and contacts forms live (unsaved edits included).
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -48,13 +50,17 @@ def grid_id(row: int, col: int) -> str:
 
 def placement_um(row: int, col: int, cfg) -> tuple[float, float]:
     """Same formula as grid_preperation.calibration._placement_um."""
-    return (cfg.placement_x_offset_um + col * cfg.grid_pitch_um,
-            cfg.placement_y_offset_um - row * cfg.grid_pitch_um)
+    return cfg.grid_marker_um(row, col)
+
+
+def grid_pitch(cfg) -> float:
+    """The AA -> AB distance (um): sets the size of the drawing's marks."""
+    return math.hypot(*cfg.grid_vectors()[1])
 
 
 def grid_extent(cfg) -> tuple[float, float, float, float]:
-    xs = [placement_um(0, c, cfg)[0] for c in (0, N - 1)]
-    ys = [placement_um(r, 0, cfg)[1] for r in (0, N - 1)]
+    corners = [placement_um(r, c, cfg) for r in (0, N - 1) for c in (0, N - 1)]
+    xs, ys = [p[0] for p in corners], [p[1] for p in corners]
     return min(xs), min(ys), max(xs), max(ys)
 
 
@@ -83,14 +89,18 @@ def template_info(grid_cfg) -> tuple[Path | None, tuple[float, float] | None, st
 def warnings_for(grid_cfg, bounds, margin_um: float | None) -> list[str]:
     out = [f"Column {LETTERS[-1]} (A{LETTERS[-1]} … {LETTERS[-1]}{LETTERS[-1]}) is the rightmost column: an image "
            f"named there has no right-hand marker, so it fails calibration (pair direction col+1)."]
-    if grid_cfg.grid_pitch_um <= 0:
+    try:
+        grid_cfg.grid_vectors()
+    except ValueError as e:
+        return out + [str(e)]
+    if grid_pitch(grid_cfg) <= 0:
         out.append('grid_pitch_um must be positive.')
     if bounds is not None:
         gx0, gy0, gx1, gy1 = grid_extent(grid_cfg)
         bx0, by0, bx1, by1 = bounds
         if gx0 < bx0 or gy0 < by0 or gx1 > bx1 or gy1 > by1:
             out.append(f"The grid ({gx0:.0f}…{gx1:.0f}, {gy0:.0f}…{gy1:.0f} µm) extends past the chip bounds "
-                       f"({bx0:.0f}…{bx1:.0f}, {by0:.0f}…{by1:.0f} µm): check the offsets and pitch.")
+                       f"({bx0:.0f}…{bx1:.0f}, {by0:.0f}…{by1:.0f} µm): check the grid origin and steps.")
         if margin_um and (bx1 - bx0 <= 2 * margin_um or by1 - by0 <= 2 * margin_um):
             out.append('chip_border_margin_um leaves no usable area on the chip.')
     return out
@@ -279,7 +289,8 @@ class ChipGridTab(QWidget):
         if self.grid_cfg is None:
             return
         c = self.grid_cfg
-        key = (c.grid_pitch_um, c.placement_x_offset_um, c.placement_y_offset_um,
+        key = (c.grid_pitch_um, c.placement_x_offset_um, c.placement_y_offset_um, str(c.grid_origin_um),
+               str(c.grid_column_step_um), str(c.grid_row_step_um),
                getattr(c, 'template_cif_path', None), getattr(c, 'marker_template_path', None), self.margin_um)
         if key == self._drawn_key:
             return   # an edit to some other field: nothing to redraw
@@ -355,7 +366,12 @@ class ChipGridTab(QWidget):
         s = self.scene
         s.clear()
         self.layer_items = {}
-        pitch = cfg.grid_pitch_um
+        try:
+            cfg.grid_vectors()
+        except ValueError:
+            s.addText('Invalid grid (see the warnings)')
+            return
+        pitch = grid_pitch(cfg)
         # scene coordinates: x = X_um, y = -Y_um (Qt's y axis points down)
         if self.bounds is not None:
             x0, y0, x1, y1 = self.bounds
@@ -376,12 +392,10 @@ class ChipGridTab(QWidget):
                 item.setZValue(-2)
                 self.layer_items[name] = item
             self._apply_layer_visibility()
-        # edge column
-        ex, _ = placement_um(0, N - 1, cfg)
-        _, ey0 = placement_um(N - 1, 0, cfg)
-        _, ey1 = placement_um(0, 0, cfg)
-        s.addRect(QRectF(ex - pitch / 2, -(ey1 + pitch / 2), pitch, ey1 - ey0 + pitch),
-                  QPen(Qt.PenStyle.NoPen), QBrush(QColor(255, 152, 0, 60)))
+        # edge column: a band half a step either side of its markers
+        band = QPolygonF([QPointF(x, -y) for x, y in (
+            placement_um(r, c, cfg) for r, c in ((-0.5, N - 1.5), (-0.5, N - 0.5), (N - 0.5, N - 0.5), (N - 0.5, N - 1.5)))])
+        s.addPolygon(band, QPen(Qt.PenStyle.NoPen), QBrush(QColor(255, 152, 0, 60)))
         # grid lines through the markers
         line = QPen(QColor('#d0d7e2'), 0)
         for i in range(N):
@@ -402,12 +416,12 @@ class ChipGridTab(QWidget):
                 if self.show_ids.isChecked():
                     t = s.addText(grid_id(r, c))
                     self._place_text(t, x + dot * 0.7, y - dot * 0.2, 0.2 * pitch, QColor('#455a64'))
-        # row / column letters outside the grid
+        # row / column letters outside the grid: one step before row A / column A
         for i, L in enumerate(LETTERS):
-            x, y = placement_um(0, i, cfg)
-            self._place_text(s.addText(L), x - 0.12 * pitch, y + 0.75 * pitch, 0.3 * pitch, QColor('#1a237e'))
-            x, y = placement_um(i, 0, cfg)
-            self._place_text(s.addText(L), x - 0.8 * pitch, y + 0.18 * pitch, 0.3 * pitch, QColor('#1a237e'))
+            x, y = placement_um(-0.8, i, cfg)
+            self._place_text(s.addText(L), x - 0.12 * pitch, y + 0.18 * pitch, 0.3 * pitch, QColor('#1a237e'))
+            x, y = placement_um(i, -0.8, cfg)
+            self._place_text(s.addText(L), x - 0.12 * pitch, y + 0.18 * pitch, 0.3 * pitch, QColor('#1a237e'))
         # origin (0, 0) and the offsets
         axis = QPen(QColor('#1565c0'), 0)
         s.addLine(-pitch, 0, pitch, 0, axis)
@@ -416,17 +430,17 @@ class ChipGridTab(QWidget):
         ax, ay = placement_um(0, 0, cfg)
         ring = QPen(QColor('#1565c0'), 0)
         s.addEllipse(QRectF(ax - dot * 1.4, -ay - dot * 1.4, dot * 2.8, dot * 2.8), ring)
-        self._place_text(s.addText(f'AA = ({cfg.placement_x_offset_um:g}, {cfg.placement_y_offset_um:g}) µm\n'
-                                   f'= (placement_x_offset_um, placement_y_offset_um)'),
+        origin_from = ('grid_origin_um' if cfg.grid_origin_um is not None
+                       else 'placement_x_offset_um, placement_y_offset_um')
+        self._place_text(s.addText(f'AA = ({ax:g}, {ay:g}) µm\n= ({origin_from})'),
                          ax - 0.8 * pitch, ay + 2.9 * pitch, 0.3 * pitch, QColor('#1565c0'))
-        # pitch dimension between AA and AB
-        bx, by = placement_um(0, 1, cfg)
+        # the two steps from AA: to AB (next column) and to BA (next row)
         dim = QPen(QColor('#1565c0'), 0)
-        s.addLine(ax, -(ay + 1.25 * pitch), bx, -(by + 1.25 * pitch), dim)
-        for xx in (ax, bx):
-            s.addLine(xx, -(ay + 1.1 * pitch), xx, -(ay + 1.4 * pitch), dim)
-        self._place_text(s.addText(f'pitch {pitch:g} µm'), ax, ay + 1.75 * pitch,
-                         0.25 * pitch, QColor('#1565c0'))
+        for (r, c), name in (((0, 1), 'column step'), ((1, 0), 'row step')):
+            bx, by = placement_um(r, c, cfg)
+            s.addLine(ax, -ay, bx, -by, dim)
+            self._place_text(s.addText(f'{name} ({bx - ax:g}, {by - ay:g}) µm'), (ax + bx) / 2, (ay + by) / 2,
+                             0.18 * pitch, QColor('#1565c0'))
         rect = s.itemsBoundingRect()
         s.setSceneRect(rect.adjusted(-pitch, -pitch, pitch, pitch))
         if fit:
@@ -527,10 +541,11 @@ class ChipGridTab(QWidget):
     def _fill_side(self) -> None:
         cfg = self.grid_cfg
         gx0, gy0, gx1, gy1 = grid_extent(cfg)
+        (ox, oy), (cx, cy), (rx, ry) = cfg.grid_vectors()
         rows = [
-            ('Grid pitch', f'{cfg.grid_pitch_um:g} µm'),
-            ('Column A at X', f'{cfg.placement_x_offset_um:g} µm'),
-            ('Row A at Y', f'{cfg.placement_y_offset_um:g} µm'),
+            ('AA at', f'({ox:g}, {oy:g}) µm'),
+            ('Column step (AA → AB)', f'({cx:g}, {cy:g}) µm'),
+            ('Row step (AA → BA)', f'({rx:g}, {ry:g}) µm'),
             ('Grid extent', f'X {gx0:g} … {gx1:g}, Y {gy0:g} … {gy1:g} µm'),
         ]
         if self.bounds is not None:
@@ -604,10 +619,13 @@ class ChipGridTab(QWidget):
 
     def hover(self, x_um: float, y_um: float) -> None:
         cfg = self.grid_cfg
-        if cfg is None or cfg.grid_pitch_um <= 0:
+        if cfg is None:
             return
-        col = round((x_um - cfg.placement_x_offset_um) / cfg.grid_pitch_um)
-        row = round((cfg.placement_y_offset_um - y_um) / cfg.grid_pitch_um)
+        try:
+            r, c = cfg.grid_indices_at(x_um, y_um)
+        except ValueError:
+            return
+        row, col = round(r), round(c)
         text = f'Cursor: X = {x_um:.0f} µm, Y = {y_um:.0f} µm'
         if 0 <= row < N and 0 <= col < N:
             gx, gy = placement_um(row, col, cfg)
