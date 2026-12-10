@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 import cv2
-from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from .config_tab import StageForm
 from .image_view import ZoomView
 from .services.profiles import Profile
+from .services.settings import gui_settings
 from .widgets import RangeEditor
 
 IMAGE_EXT = {'.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp'}
@@ -77,7 +78,7 @@ class DetectTestTab(QWidget):
 
     def __init__(self, parent=None, form: StageForm | None = None):
         super().__init__(parent)
-        self.settings = QSettings('FlakeForge', 'GUI')
+        self.settings = gui_settings()
         self.profile: Profile | None = None
         self.image: Path | None = None
         self._token = 0
@@ -172,9 +173,10 @@ class DetectTestTab(QWidget):
     def set_image_folder(self, folder: Path | None) -> None:
         """Fill the image list from a folder and show one image: the current
         one if it is in the folder, else the last one used, else the first."""
+        self.folder = Path(folder) if folder is not None and Path(folder).is_dir() else None
         self.image_combo.blockSignals(True)
         self.image_combo.clear()
-        if folder is not None and Path(folder).is_dir():
+        if self.folder is not None:
             for p in sorted(Path(folder).iterdir()):
                 if p.suffix.lower() in IMAGE_EXT:
                     self.image_combo.addItem(p.name, str(p))
@@ -202,7 +204,9 @@ class DetectTestTab(QWidget):
     # ---------------------------------------------------------------- image --
 
     def _browse(self) -> None:
-        start = str(self.image.parent if self.image else '')
+        """Start in the profile's input folder (the Run tab's), not wherever the last image was."""
+        folder = getattr(self, 'folder', None)
+        start = str(folder if folder is not None else self.image.parent if self.image else '')
         p, _ = QFileDialog.getOpenFileName(self, 'Test image', start, 'Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)')
         if p:
             self.set_image(Path(p))

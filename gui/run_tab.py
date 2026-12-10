@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from .services import history, preflight
 from .services.profiles import REPO, Profile, list_profiles, load_profile
 from .services.runner import PipelineRunner, RunRequest
+from .services.settings import gui_settings
 
 LEVEL_COLOR = {'ok': '#2e7d32', 'warn': '#b26a00', 'fail': '#c62828'}
 LEVEL_MARK = {'ok': '✔', 'warn': '!', 'fail': '✖'}
@@ -66,10 +67,11 @@ class RunTab(QWidget):
     run_finished = Signal(str)   # output folder of the finished run
     history_changed = Signal()   # a run record was written (services/history.py)
     profile_changed = Signal(object)  # Profile | None
+    input_folder_changed = Signal(object)  # Path | None: typed (Enter / leaving the box) or browsed
 
     def __init__(self, parent=None, profile: Path | None = None):
         super().__init__(parent)
-        self.settings = QSettings('FlakeForge', 'GUI')
+        self.settings = gui_settings()
         self.runner = PipelineRunner(self)
         self.runner.event.connect(self._on_event)
         self.runner.text.connect(self._on_text)
@@ -83,6 +85,7 @@ class RunTab(QWidget):
         self._log_lines: list[str] = []
         self._grid_n = 0
         self._progress_counts = {'grid_markers': 0, 'grid': 0}
+        self._committed_input = ''   # the input folder last saved / loaded (what the other tabs show)
 
         self._build()
         self._load_profiles(profile)
@@ -127,8 +130,14 @@ class RunTab(QWidget):
         self.stage_label.setStyleSheet('color: #555')
         form.addRow('', self.stage_label)
         self.input_edit = QLineEdit()
+        self.input_edit.setToolTip("Saved into the profile (its input_folder) as soon as you press Enter, leave the "
+                                   "box or pick a folder with Browse…")
+        self.input_edit.editingFinished.connect(self.commit_input)
         form.addRow('Input images', _folder_row(self.input_edit, self._browse_input))
         self.output_edit = QLineEdit()
+        self.output_edit.setToolTip('Remembered for this profile as soon as you press Enter, leave the box or '
+                                    'pick a folder with Browse…')
+        self.output_edit.editingFinished.connect(self.commit_output)
         form.addRow('Output folder', _folder_row(self.output_edit, self._browse_output))
         self.python_edit = QLineEdit(sys.executable)
         self.python_edit.setToolTip('Interpreter that runs the pipeline (the project venv, with MATLAB engine).')
@@ -271,9 +280,11 @@ class RunTab(QWidget):
             f"detection: {p.detection_config.name} · grid prep: {p.grid_config.name} · "
             f"contacts: {p.contacts_config.name}")
         key = f'run/{p.name}'
-        self.input_edit.setText(self.settings.value(f'{key}/input', str(p.input_folder or '')))
-        default_out = str(Path(self.input_edit.text()) / 'pipeline_results') if self.input_edit.text() else ''
-        self.output_edit.setText(self.settings.value(f'{key}/output', default_out))
+        # the profile's own input_folder is the truth (it is saved there on every change);
+        # the remembered value only fills in for a profile that has none
+        self.input_edit.setText(str(p.input_folder) if p.input_folder else self.settings.value(f'{key}/input', ''))
+        self._committed_input = self.input_edit.text().strip()
+        self.output_edit.setText(self.settings.value(f'{key}/output', self._default_output(self.input_edit.text())))
         self.settings.setValue('run/profile', str(p.path))
         self.profile_changed.emit(p)
         self._schedule_preflight()
@@ -290,13 +301,58 @@ class RunTab(QWidget):
         d = QFileDialog.getExistingDirectory(self, 'Input images', self.input_edit.text())
         if d:
             self.input_edit.setText(d)
-            if not self.output_edit.text():
-                self.output_edit.setText(str(Path(d) / 'pipeline_results'))
+            self.commit_input()
 
     def _browse_output(self) -> None:
         d = QFileDialog.getExistingDirectory(self, 'Output folder', self.output_edit.text())
         if d:
             self.output_edit.setText(d)
+            self.commit_output()
+
+    @staticmethod
+    def _default_output(inp: str) -> str:
+        inp = inp.strip()
+        return str(Path(inp) / 'pipeline_results') if inp else ''
+
+    def commit_input(self) -> None:
+        """The input folder was set (Enter, leaving the box, Browse…): save it
+        into the profile's input_folder (merge-save: nothing else in the file
+        changes), remember it, move an automatic output folder along with it,
+        and tell the other tabs."""
+        text = self.input_edit.text().strip()
+        if text == self._committed_input:
+            return
+        old, self._committed_input = self._committed_input, text
+        if self.output_edit.text().strip() in ('', self._default_output(old)):
+            self.output_edit.setText(self._default_output(text))
+        if self.profile is not None:
+            key = f'run/{self.profile.name}'
+            self.settings.setValue(f'{key}/input', text)
+            self.settings.setValue(f'{key}/output', self.output_edit.text().strip())
+            self._save_input_to_profile(text)
+        self.input_folder_changed.emit(Path(text) if text else None)
+
+    def _save_input_to_profile(self, text: str) -> None:
+        from all_code import PipelineConfig
+        from config_io import merge_save
+        p = Path(text) if text else None
+        if p is not None:
+            try:   # inside the repo: relative, like the shipped profiles (the pipeline runs from the repo root)
+                value = p.resolve().relative_to(REPO).as_posix()
+            except ValueError:
+                value = str(p)
+        else:
+            value = ''
+        try:
+            merge_save(self.profile.path, {'input_folder': value}, validate=PipelineConfig.load)
+            self.profile = load_profile(self.profile.path)
+        except Exception as e:  # noqa: BLE001 -- unwritable file etc.: keep working, say so
+            QMessageBox.warning(self, 'Input folder not saved',
+                                f'Could not save input_folder into {self.profile.path.name}:\n{e}')
+
+    def commit_output(self) -> None:
+        if self.profile is not None:
+            self.settings.setValue(f'run/{self.profile.name}/output', self.output_edit.text().strip())
 
     def _paths(self) -> tuple[Path | None, Path | None]:
         i, o = self.input_edit.text().strip(), self.output_edit.text().strip()
@@ -354,6 +410,8 @@ class RunTab(QWidget):
     # ------------------------------------------------------------------ run --
 
     def start(self, from_stage: str) -> None:
+        self.commit_input()     # a typed folder that was never confirmed with Enter is still the one used
+        self.commit_output()
         blocking = self._blocking(from_stage)
         if blocking:
             QMessageBox.warning(self, 'Cannot run', '\n'.join(f"{c.name}: {c.detail}" for c in blocking))

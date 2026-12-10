@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+os.environ.setdefault('FLAKEFORGE_GUI_SETTINGS', 'GUI_tests')   # never the real GUI's remembered state
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
@@ -165,8 +166,8 @@ class TestImportExport(unittest.TestCase):
         import json
         from gui.app import MainWindow
         from gui.services.profiles import load_profile
-        from PySide6.QtCore import QSettings
-        settings = QSettings('FlakeForge', 'GUI')
+        from gui.services.settings import gui_settings
+        settings = gui_settings()
         old_profile = settings.value('run/profile')
         win = MainWindow(REPO / 'config' / 'TS34001.json')
         try:

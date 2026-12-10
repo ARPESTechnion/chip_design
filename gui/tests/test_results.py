@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+os.environ.setdefault('FLAKEFORGE_GUI_SETTINGS', 'GUI_tests')   # never the real GUI's remembered state
 _TMP = Path(tempfile.mkdtemp(prefix='flakeforge_gui_test_'))
 os.environ['FLAKEFORGE_GUI_HISTORY'] = str(_TMP / 'history.jsonl')
 REPO = Path(__file__).resolve().parents[2]

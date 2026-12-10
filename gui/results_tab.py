@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from .image_view import ZoomView
 from .services.results import OutputFolder, is_output_folder, load_output
+from .services.settings import gui_settings
 
 COLUMNS = ['Image', 'Flakes chosen / candidates', 'Best score', 'Grid prep', 'Contacts', 'Reason']
 OK_BG, ALERT_BG, NONE_BG = QColor('#e3f1e3'), QColor('#f8dddd'), QColor('#f3f3f3')
@@ -74,7 +75,7 @@ class ResultsTab(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.settings = QSettings('FlakeForge', 'GUI')
+        self.settings = gui_settings()
         self.out: OutputFolder | None = None
         v = QVBoxLayout(self)
 

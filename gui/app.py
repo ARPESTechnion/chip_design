@@ -61,7 +61,7 @@ class MainWindow(QMainWindow):
         self.configs.profiles_changed.connect(self.run_tab.select_profile)
         self.run_tab.save_as_btn.clicked.connect(self.configs.save_as_new_profile)
         self.run_tab.export_profile_btn.clicked.connect(self.configs.export_profile_dialog)
-        self.run_tab.input_edit.editingFinished.connect(self._input_folder_changed)
+        self.run_tab.input_folder_changed.connect(self._input_folder_changed)   # typed or browsed
         # results and history
         self.run_tab.run_finished.connect(lambda out: self.results_tab.load(Path(out)))
         self.run_tab.history_changed.connect(self.history_tab.refresh)
@@ -107,7 +107,7 @@ class MainWindow(QMainWindow):
         self.chip_tab.set_profile(profile)
         self.chip_tab.image_folder = self.run_tab._paths()[0]
 
-    def _input_folder_changed(self) -> None:
+    def _input_folder_changed(self, *_) -> None:
         folder = self.run_tab._paths()[0]
         self.detect_tab.set_image_folder(folder)
         self.chip_tab.image_folder = folder
