@@ -98,24 +98,45 @@ def rescale(mask: np.ndarray, fx: float, fy: float) -> np.ndarray:
     return np.where(out >= 128, 255, 0).astype(np.uint8)
 
 
+def erase(mask: np.ndarray, erased: np.ndarray | None) -> np.ndarray:
+    """mask with the hand-erased pixels (erased > 0, selection px) set to 0.
+    Applied before clean(), so erasing a thin bridge splits a region in two."""
+    if erased is None or not erased.any():
+        return mask
+    return np.where(erased > 0, 0, mask).astype(np.uint8)
+
+
+def paint(erased: np.ndarray, a: tuple[float, float], b: tuple[float, float], radius: int, on: bool) -> None:
+    """Brush stroke from a to b (selection px) with a round brush of radius px,
+    in place: on = erase, off = restore."""
+    pa, pb = (round(a[0]), round(a[1])), (round(b[0]), round(b[1]))
+    val = 255 if on else 0
+    cv2.circle(erased, pa, radius, val, -1)
+    cv2.line(erased, pa, pb, val, 2 * radius + 1)
+    cv2.circle(erased, pb, radius, val, -1)
+
+
 def make_template(v: np.ndarray, crop: tuple[int, int, int, int], t: int | None = None, invert: bool = False,
                   blur_px: int = 0, min_area: int = 20, drop_edge: bool = False,
-                  fx: float = 1.0, fy: float = 1.0, removed=()) -> np.ndarray:
+                  fx: float = 1.0, fy: float = 1.0, removed=(), erased: np.ndarray | None = None) -> np.ndarray:
     """The template for crop (x, y, w, h) of brightness image v: the
     selection alone is thresholded (Otsu over its own pixels when t is None),
-    then cleaned (removed: points in selection px whose regions go) and rescaled."""
+    hand-erased pixels dropped (erased: selection-sized, > 0 = erased), then
+    cleaned (removed: points in selection px whose regions go) and rescaled."""
     x, y, w, h = crop
     mask, _ = threshold(v[y:y + h, x:x + w], t, invert, blur_px)
-    return rescale(clean(mask, min_area, drop_edge, removed), fx, fy)
+    return rescale(clean(erase(mask, erased), min_area, drop_edge, removed), fx, fy)
 
 
 class _ImageView(QGraphicsView):
     """Zoomable image. Wheel = zoom, right/middle drag = pan. Left button:
     drag a crop rectangle, or (measure mode) click two points, or (neither)
-    click a point."""
+    click a point, or (brush > 0) paint: press, drag, release."""
     cropped = Signal(QRectF)
     clicked = Signal(float, float)      # x, y in image px
     measured = Signal(float, float)     # dx, dy in image px
+    stroke_started = Signal(float, float)
+    stroked = Signal(float, float)      # brush moved to x, y (image px) while pressed
 
     def __init__(self):
         super().__init__()
@@ -123,8 +144,15 @@ class _ImageView(QGraphicsView):
         self.item = self.scene().addPixmap(QPixmap())
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setBackgroundBrush(QColor('#202020'))
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
         self.measuring = False
         self.selecting = True           # left-drag draws a rectangle
+        self.brush = 0                  # brush radius in image px; 0 = no brush
+        self._painting = False
+        self.brush_cursor = self.scene().addEllipse(0, 0, 1, 1, QPen(QColor('#ffeb3b'), 0))
+        self.brush_cursor.setZValue(4)
+        self.brush_cursor.setVisible(False)
         self._start: QPointF | None = None
         self._pan = None
         self._live = None
@@ -148,6 +176,22 @@ class _ImageView(QGraphicsView):
         self.measuring = on
         self._points = []
         self.setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
+
+    def set_brush(self, radius: int) -> None:
+        """Paint with a round brush of radius image px (0 = off)."""
+        self.brush = max(0, int(radius))
+        self._painting = False
+        if not self.brush:
+            self.brush_cursor.setVisible(False)
+
+    def _move_brush_cursor(self, p: QPointF) -> None:
+        r = self.brush + 0.5
+        self.brush_cursor.setRect(p.x() - r, p.y() - r, 2 * r, 2 * r)
+        self.brush_cursor.setVisible(True)
+
+    def leaveEvent(self, e) -> None:
+        self.brush_cursor.setVisible(False)
+        super().leaveEvent(e)
 
     def show_rect(self, r: QRectF | None) -> None:
         if self.rect_item is not None:
@@ -185,6 +229,10 @@ class _ImageView(QGraphicsView):
                 self.set_measuring(False)
                 self.measured.emit(b.x() - a.x(), b.y() - a.y())
             return
+        if self.brush and not self.selecting:
+            self._painting = True
+            self.stroke_started.emit(p.x(), p.y())
+            return
         if not self.selecting:
             self.clicked.emit(p.x(), p.y())
             return
@@ -198,13 +246,22 @@ class _ImageView(QGraphicsView):
             self._pan = e.position().toPoint()
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - d.x())
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - d.y())
+            return
+        p = self.mapToScene(e.position().toPoint())
+        if self.brush and not self.selecting:
+            self._move_brush_cursor(p)
+            if self._painting:
+                self.stroked.emit(p.x(), p.y())
         elif self._start is not None and self._live is not None:
-            self._live.setRect(QRectF(self._start, self.mapToScene(e.position().toPoint())).normalized())
+            self._live.setRect(QRectF(self._start, p).normalized())
 
     def mouseReleaseEvent(self, e) -> None:
         if self._pan is not None:
             self._pan = None
             self.setCursor(Qt.CursorShape.CrossCursor if self.measuring else Qt.CursorShape.ArrowCursor)
+            return
+        if self._painting:
+            self._painting = False
             return
         if self._start is None or self._live is None:
             return
@@ -261,8 +318,10 @@ STEP_HELP = (
     "zooms, right-drag pans; drag again to redo it.",
     "Only the selected pixels are thresholded: the automatic threshold (Otsu) is computed from their brightness "
     "alone. The marker must be <span style='color:#2e7d32'><b>green</b></span> (white in the template), the "
-    "substrate not. <b>Click</b> a region that is not part of the marker (a letter, dust) to remove it "
-    "(<span style='color:#c62828'><b>red</b></span>); click it again to bring it back.",
+    "substrate not. Removed parts show <span style='color:#c62828'><b>red</b></span>. Tools: "
+    "<b>Click region</b> removes a whole region (a letter, dust); click it again to bring it back. "
+    "<b>Eraser</b> paints pixels out by hand, e.g. where a letter touches an arm (erase the bridge, then click "
+    "the letter away); <b>Restore</b> paints erased pixels back. Ctrl+Z undoes the last stroke.",
     "If the image was taken at another magnification or with another camera, rescale it to the dataset's pixel "
     "size. Then test the template on a dataset image and save it.",
 )
@@ -285,6 +344,9 @@ class MarkerTemplateDialog(QDialog):
         self.core: tuple[float, float] | None = None
         self.saved_path: Path | None = None
         self.removed: list[tuple[int, int]] = []    # clicked-away regions (points in selection px)
+        self.erased: np.ndarray | None = None       # hand-erased pixels, selection-sized, 255 = erased
+        self._undo: list[np.ndarray] = []           # erased before each stroke
+        self._last_brush: tuple[float, float] | None = None
         self.step = 0
         self._shown_key = None
         self._timer = QTimer(self, singleShot=True, interval=120)
@@ -367,6 +429,38 @@ class MarkerTemplateDialog(QDialog):
         f2.addRow(self.drop_edge)
         self.show_mask = QCheckBox('Show the mask instead of the image')
         f2.addRow(self.show_mask)
+        tools = QHBoxLayout()
+        tools.addWidget(QLabel('Tool:'))
+        self.tool_click = QRadioButton('Click region')
+        self.tool_click.setToolTip('Left click: remove the whole white region under the mouse, or bring it back')
+        self.tool_erase = QRadioButton('Eraser')
+        self.tool_erase.setToolTip('Left drag: paint pixels out of the mask')
+        self.tool_restore = QRadioButton('Restore')
+        self.tool_restore.setToolTip('Left drag: paint erased pixels back (undoes the eraser only)')
+        self.tool_group = QButtonGroup(self)
+        for b in (self.tool_click, self.tool_erase, self.tool_restore):
+            self.tool_group.addButton(b)
+            tools.addWidget(b)
+        self.tool_click.setChecked(True)
+        tools.addStretch(1)
+        f2.addRow(tools)          # full width: the label column is wide
+        self.brush_size = QSpinBox()
+        self.brush_size.setRange(1, 200)
+        self.brush_size.setValue(4)
+        self.brush_size.setSuffix(' px')
+        self.brush_size.setToolTip('Brush radius, in pixels of the selection')
+        brow = QHBoxLayout()
+        brow.addWidget(QLabel('Brush radius:'))
+        brow.addWidget(self.brush_size)
+        self.undo_btn = QPushButton('Undo stroke')
+        self.undo_btn.setShortcut('Ctrl+Z')
+        self.undo_btn.clicked.connect(self.undo_stroke)
+        self.clear_erase_btn = QPushButton('Clear erasing')
+        self.clear_erase_btn.clicked.connect(self.clear_erasing)
+        brow.addWidget(self.undo_btn)
+        brow.addWidget(self.clear_erase_btn)
+        brow.addStretch(1)
+        f2.addRow(brow)
         self.pages.addWidget(p3)
 
         # 4. scale, test, save
@@ -451,6 +545,8 @@ class MarkerTemplateDialog(QDialog):
         self.view = _ImageView()
         self.view.cropped.connect(self.set_crop_rect)
         self.view.clicked.connect(self._clicked)
+        self.view.stroke_started.connect(self.start_stroke)
+        self.view.stroked.connect(self.continue_stroke)
         self.view.measured.connect(lambda dx, dy: self.here_px.setValue(math.hypot(dx, dy)))
         right.addWidget(self.view, 1)
         nav = QHBoxLayout()
@@ -477,6 +573,8 @@ class MarkerTemplateDialog(QDialog):
             w.valueChanged.connect(self.schedule)
         self.fx.valueChanged.connect(lambda x: self.square.isChecked() and self.fy.setValue(x))
         self.square.toggled.connect(lambda on: (self.fy.setEnabled(not on), on and self.fy.setValue(self.fx.value())))
+        self.tool_group.buttonToggled.connect(lambda *_: self._apply_tool())
+        self.brush_size.valueChanged.connect(lambda *_: self._apply_tool())
         self.here_px.valueChanged.connect(self._spacing_changed)
         self.data_px.valueChanged.connect(self._spacing_changed)
         self.fy.setEnabled(False)
@@ -523,6 +621,7 @@ class MarkerTemplateDialog(QDialog):
         self.template_box.setVisible(step >= 2)
         self.view.selecting = step == 1
         self.view.set_measuring(False)
+        self._apply_tool()
         self._shown_key = None
         self._update_nav()
         self.update_preview()
@@ -566,6 +665,8 @@ class MarkerTemplateDialog(QDialog):
             return
         self.crop = (x0, y0, x1 - x0, y1 - y0)
         self.removed = []
+        self.erased = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        self._undo = []
         self.crop_info.setText(f'Selected {x1 - x0} × {y1 - y0} px at ({x0}, {y0}). <b>Next</b> to threshold it, '
                                'or drag again.')
         self._update_nav()
@@ -583,6 +684,7 @@ class MarkerTemplateDialog(QDialog):
         cx, cy, w, h = self.crop
         t = None if self.otsu.isChecked() else self.t_spin.value()
         mask, _ = threshold(self.v[cy:cy + h, cx:cx + w], t, self.invert.isChecked(), self.blur.value())
+        mask = erase(mask, self.erased)
         if not (0 <= x < w and 0 <= y < h) or not mask[y, x]:
             return
         _, labels = cv2.connectedComponents(mask, connectivity=8)
@@ -593,6 +695,42 @@ class MarkerTemplateDialog(QDialog):
         else:
             self.removed.append((x, y))
         self.update_preview()
+
+    # ---------------------------------------------------------------- brush --
+
+    def _apply_tool(self) -> None:
+        """Brush on in step 3 with Eraser or Restore chosen; else clicks."""
+        brush = self.step == 2 and not self.tool_click.isChecked()
+        self.view.set_brush(self.brush_size.value() if brush else 0)
+        self.brush_size.setEnabled(not self.tool_click.isChecked())
+
+    def start_stroke(self, x: float, y: float) -> None:
+        """Brush pressed at (x, y), selection px: a new undoable stroke."""
+        if self.step != 2 or self.erased is None:
+            return
+        self._undo.append(self.erased.copy())
+        del self._undo[:-50]
+        self._last_brush = (x, y)
+        self.continue_stroke(x, y)
+
+    def continue_stroke(self, x: float, y: float) -> None:
+        """Brush dragged to (x, y): paint from the last point (no gaps on fast moves)."""
+        if self.step != 2 or self.erased is None or self._last_brush is None:
+            return
+        paint(self.erased, self._last_brush, (x, y), self.brush_size.value(), self.tool_erase.isChecked())
+        self._last_brush = (x, y)
+        self.update_preview()
+
+    def undo_stroke(self) -> None:
+        if self._undo:
+            self.erased = self._undo.pop()
+            self.update_preview()
+
+    def clear_erasing(self) -> None:
+        if self.erased is not None and self.erased.any():
+            self._undo.append(self.erased.copy())
+            self.erased[:] = 0
+            self.update_preview()
 
     def set_crop_rect(self, r: QRectF) -> None:
         self.set_crop(round(r.x()), round(r.y()), round(r.width()), round(r.height()))
@@ -656,9 +794,11 @@ class MarkerTemplateDialog(QDialog):
                 wdg.blockSignals(True)
                 wdg.setValue(used)
                 wdg.blockSignals(False)
+        raw = mask
+        mask = erase(raw, self.erased)
         if self.step == 2:      # the selection alone, thresholded
             kept_all = clean(mask, self.min_area.value(), self.drop_edge.isChecked(), self.removed)
-            gone = (mask > 0) & (kept_all == 0)
+            gone = (raw > 0) & (kept_all == 0)
             if self.show_mask.isChecked():
                 shown = cv2.cvtColor(kept_all, cv2.COLOR_GRAY2BGR)
                 shown[gone] = (40, 40, 140)
@@ -667,6 +807,9 @@ class MarkerTemplateDialog(QDialog):
                 tint[kept_all > 0] = (60, 200, 60)
                 tint[gone] = (50, 50, 220)
                 shown = cv2.addWeighted(cut_bgr, 0.55, tint, 0.45, 0)
+            if self.erased is not None and self.erased.any():   # outline what was erased by hand
+                contours, _ = cv2.findContours(self.erased, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+                cv2.drawContours(shown, contours, -1, (0, 235, 255), 1)
             self._show_in_view(('crop', self.crop, str(self.image_path)), shown, None)
         else:                   # the full image with the selection
             self._show_in_view(full_key, self.bgr, rect)
@@ -681,6 +824,9 @@ class MarkerTemplateDialog(QDialog):
         lines = [f'Threshold {used}. Selection {w} × {h} px'
                  + (f', scaled × {fx:.3f}' + (f' / {fy:.3f}' if fy != fx else '') if (fx, fy) != (1, 1) else '')
                  + f' → template <b>{tw} × {th} px</b>, {100 * (self.template > 0).mean():.0f}% white.']
+        n_erased = int(((raw > 0) & (mask == 0)).sum())
+        if n_erased:
+            lines.append(f'Erased by hand: {n_erased} white px (yellow outline). Ctrl+Z undoes a stroke.')
         if self.removed:
             lines.append(f'Removed by clicking: {len(self.removed)} region{"s" if len(self.removed) != 1 else ""} '
                          '(click again to bring one back).')
@@ -715,9 +861,10 @@ class MarkerTemplateDialog(QDialog):
         s = min(380 / tw, 220 / th, 4.0)
         big = cv2.resize(tpl, (max(1, round(tw * s)), max(1, round(th * s))), interpolation=cv2.INTER_NEAREST)
         a = 9
-        for (cx, cy), col in (((tw / 2, th / 2), (160, 160, 160)), (self.core, (53, 57, 229))):
-            if cx is None:
+        for pt, col in (((tw / 2, th / 2), (160, 160, 160)), (self.core, (53, 57, 229))):
+            if pt is None:       # no core found: nothing to mark
                 continue
+            cx, cy = pt
             X, Y = round(cx * s), round(cy * s)
             cv2.line(big, (X - a, Y), (X + a, Y), col, 2)
             cv2.line(big, (X, Y - a), (X, Y + a), col, 2)

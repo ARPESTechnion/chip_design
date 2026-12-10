@@ -160,6 +160,89 @@ class TestMakeTemplate(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    @staticmethod
+    def _bridged() -> np.ndarray:
+        """synthetic() with a letter INSIDE the crop that touches the right arm
+        through a thin bridge -- one region, so a click can't remove it alone."""
+        img = synthetic()
+        img[60:115, 245:255] = 40                # no edge letter
+        img[120:140, 240:250] = 220              # letter above the right arm, in the crop
+        img[140:147, 243:246] = 220              # 3 px bridge down to the arm (y 147..153)
+        return img
+
+    def test_erase_function(self):
+        from gui.marker_template_dialog import paint
+        v = v_channel(self._bridged())
+        crop = (130, 90, 140, 120)
+        plain = make_template(v, crop)
+        self.assertEqual(cv2.connectedComponents(plain)[0] - 1, 5)   # letter merged into the arm
+        erased = np.zeros((120, 140), np.uint8)
+        paint(erased, (114, 53), (114, 55), 3, True)                 # over the bridge (crop px)
+        cut = make_template(v, crop, erased=erased)
+        self.assertEqual(cv2.connectedComponents(cut)[0] - 1, 6)     # letter now separate
+        gone = make_template(v, crop, erased=erased, removed=[(115, 40)])
+        self.assertEqual(cv2.connectedComponents(gone)[0] - 1, 5)    # ... and clicked away
+        self.assertEqual(int(gone[30:50, 110:120].max()), 0)
+        paint(erased, (114, 53), (114, 55), 3, False)                # restore brush
+        self.assertFalse(erased.any())
+
+    def test_dialog_eraser(self):
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtTest import QTest
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            path = tmp / 'grid.png'
+            cv2.imwrite(str(path), self._bridged())
+            dlg = MarkerTemplateDialog(None, CifExportConfig(), image=path)
+            dlg.set_crop(130, 90, 140, 120)
+            dlg.go_to(2)
+            self.assertEqual(dlg.view.brush, 0)                      # Click region is the default tool
+            dlg.tool_erase.setChecked(True)
+            dlg.brush_size.setValue(3)
+            self.assertEqual(dlg.view.brush, 3)
+            dlg.go_to(3)
+            self.assertEqual(dlg.view.brush, 0)                      # brush only in step 3
+            dlg.go_to(2)
+            self.assertEqual(dlg.view.brush, 3)
+            before = dlg.template.copy()
+            # real mouse drag over the bridge, through the view
+            dlg.resize(1400, 900)
+            dlg.show()
+            APP.processEvents()
+            dlg.view.fit()
+            vp = dlg.view.viewport()
+            a = dlg.view.mapFromScene(QPointF(114.5, 52.5))
+            b = dlg.view.mapFromScene(QPointF(114.5, 55.5))
+            QTest.mousePress(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, a)
+            QTest.mouseMove(vp, b)
+            QTest.mouseRelease(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, b)
+            self.assertTrue(dlg.erased[52:57, 113:117].all())
+            self.assertEqual(cv2.connectedComponents(dlg.template)[0] - 1, 6)
+            self.assertIn('Erased by hand', dlg.status.text())
+            dlg.tool_click.setChecked(True)
+            dlg.toggle_region(115, 40)                               # the letter, now separate
+            self.assertEqual(cv2.connectedComponents(dlg.template)[0] - 1, 5)
+            self.assertIsNotNone(dlg.core)
+            dlg.toggle_region(115, 40)                               # bring it back
+            dlg.undo_stroke()                                        # un-erase the bridge
+            self.assertFalse(dlg.erased.any())
+            self.assertTrue(np.array_equal(dlg.template, before))
+            dlg.tool_erase.setChecked(True)
+            dlg.start_stroke(10, 10)
+            dlg.tool_restore.setChecked(True)
+            dlg.start_stroke(10, 10)                                 # restore paints it back
+            self.assertFalse(dlg.erased.any())
+            dlg.tool_erase.setChecked(True)
+            dlg.start_stroke(10, 10)
+            dlg.clear_erasing()
+            self.assertFalse(dlg.erased.any())
+            dlg.set_crop(130, 90, 100, 100)                          # a new selection starts clean
+            self.assertEqual(dlg.erased.shape, (100, 100))
+            self.assertEqual(dlg._undo, [])
+            dlg.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     @unittest.skipUnless((TS34001_IMAGES / 'BB.png').exists(), 'TS34001 images not present')
     def test_real_template_finds_markers(self):
         """Cut from one TS34001 image, the template finds both markers on another."""
