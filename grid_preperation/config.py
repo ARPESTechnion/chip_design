@@ -190,6 +190,23 @@ class CifExportConfig:
     (visually distinct from its own dataset's plain grid crosshairs) --
     see grid_preperation/config/TaS2005.json."""
 
+    marker_template_center_px: Optional[list[float]] = None
+    """[x, y], in the template image's own pixels, of the point that IS the
+    marker's position (what calibration aligns to the grid). None (the
+    default) measures it automatically: the centre of the template's most
+    square solid part (markers.template_core_offset_of) -- right for a
+    crosshair's core, wrong for a marker without one single square core,
+    e.g. JJ0001's two squares touching at a corner, whose position is the
+    point where they touch. Set it for such a template, and normally turn
+    marker_refine_enabled off too (refining snaps to one square)."""
+
+    marker_refine_enabled: bool = True
+    """Refine each found marker position onto the nearest solid square core
+    in the image (marker_refine_half_px and the marker_refine_* shape
+    filters). Turn off for a marker whose position is not the centre of one
+    square (see marker_template_center_px): the template match position is
+    then used as is."""
+
     crosshair_core_min_area: int = 200
     crosshair_core_max_area: int = 5000
     crosshair_core_min_extent: float = 0.75

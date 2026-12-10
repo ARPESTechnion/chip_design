@@ -231,6 +231,9 @@ def _template_core_offset(config: CifExportConfig) -> tuple[float, float]:
     this fixed offset, made some images measurably worse, and the small
     average improvement wasn't worth the added noise/complexity).
     """
+    if config.marker_template_center_px is not None:   # set by hand: the marker's own reference point
+        x, y = config.marker_template_center_px
+        return float(x), float(y)
     template_path = _resolve_template_path(config)
     if template_path not in _template_core_offset_cache:
         offset = template_core_offset_of(_load_template(config).astype(np.uint8))
@@ -1005,8 +1008,9 @@ def find_top_markers(
     # as a real bug this session on Ta2009's IW.png).
     left_x, left_y, left_source = left_px
     right_x, right_y, right_source = right_px
-    left_px = (left_x, left_y) if left_source == 'tri' else _refine_marker_center(image_bgr, left_x, left_y, config)
-    right_px = (right_x, right_y) if right_source == 'tri' else _refine_marker_center(image_bgr, right_x, right_y, config)
+    refine = config.marker_refine_enabled
+    left_px = _refine_marker_center(image_bgr, left_x, left_y, config) if refine and left_source != 'tri'         else (left_x, left_y)
+    right_px = _refine_marker_center(image_bgr, right_x, right_y, config) if refine and right_source != 'tri'         else (right_x, right_y)
 
     return MarkerPair(left_px=left_px, right_px=right_px)
 
