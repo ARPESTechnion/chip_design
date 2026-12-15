@@ -177,22 +177,23 @@ def _place_jj_greedy(config: ContactPlacementConfig, candidates: list[FlakeCandi
     """JJ attempts in score order, up to config.num_jjs_to_try (failed attempts
     count). Returns the placed ones by id(candidate), and what they claim
     (each device area grown by min_device_spacing) for everything placed
-    after them."""
+    after them.
+
+    Only devices already placed block a JJ device (plus min_device_spacing
+    between device areas). Other candidate flakes do NOT: a JJ device's metal
+    may cover a flake that gets no device (user, 2026-12-15) -- unlike Hall /
+    Ring, which avoid every candidate flake."""
     done: dict[int, PlacementResult] = {}
     claimed: BaseGeometry = GeometryCollection()
     if config.num_jjs_to_try <= 0:
         return done, claimed
-    bodies = {id(c): ShapelyPolygon(c.vertices_um) for c in candidates}
-    bodies = {k: (b if b.is_valid else b.buffer(0)) for k, b in bodies.items()}
     areas: BaseGeometry = GeometryCollection()
     attempts = 0
     for candidate in candidates:
         if attempts >= config.num_jjs_to_try:
             break
         attempts += 1
-        others = [b for k, b in bodies.items() if k != id(candidate)]
-        occupied = unary_union([claimed, *others]) if others else claimed
-        res = place_jj(candidate.vertices_um, config.jj, occupied, chip_bounds, areas)
+        res = place_jj(candidate.vertices_um, config.jj, claimed, chip_bounds, areas)
         if res is not None:
             done[id(candidate)] = PlacementResult(candidate=candidate, mode='jj', result=res)
             areas = unary_union([areas, res.device_area])

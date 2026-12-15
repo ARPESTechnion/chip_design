@@ -323,6 +323,14 @@ class TestPipeline(unittest.TestCase):
         self.assertIn(f'L{cfg.layer_external:03d}', text)
         self.assertNotIn(f'L{cfg.layer_cut:03d};\nP', text)
 
+    def test_other_flakes_do_not_block_jj(self):
+        cfg = replace(ContactPlacementConfig(), num_jjs_to_try=1, num_halls_to_try=0, num_rings_to_try=0)
+        cands = [FlakeCandidate('A', 0, rect(10, 6, 90, 0, 0), 0.9),
+                 FlakeCandidate('B', 0, rect(10, 6, 90, -200, 200), 0.5)]     # under A's upper-left pad
+        with redirect_stdout(io.StringIO()):
+            res = place_candidates(cfg, cands, None)
+        self.assertEqual([r.mode for r in res], ['jj', None])
+
     def test_hall_ring_avoid_jj(self):
         cfg = replace(ContactPlacementConfig(), num_jjs_to_try=1, num_halls_to_try=5, num_rings_to_try=0)
         cands = [FlakeCandidate('A', 0, rect(10, 6, 90, 0, 0), 0.9),
