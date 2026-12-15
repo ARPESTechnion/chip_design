@@ -134,9 +134,11 @@ def preview(cfg: ContactPlacementConfig, mode: str, verts: list[Point]) -> Previ
     if res is not None and mode == 'jj':
         out.layers['guide'] = [res.inner_rect, res.outer_rect]
         # zoom to the contacts on the flake: current and voltage contacts, voltage trace, the JJ
-        out.focus += [res.shapes['current'][0], *res.shapes['voltage'][:3], res.jj]
+        out.focus += [res.shapes['current'][0], *res.shapes['voltage'][:2], res.jj]
         out.notes.insert(0, f"Design {res.design}, inner rectangle turned {res.angle_deg:+.1f}° from that design's "
-                            f"zero; JJ direction {res.direction.replace('_', ' ')}; 4 pads, "
+                            f"zero; JJ direction {res.direction.replace('_', ' ')}; "
+                            + (f"contacts grown ×{res.growth:.2f} (flake wider than drawn); " if res.growth > 1 else '')
+                            + f"4 pads, "
                             f"device area {cfg.jj.device_area:g} µm square")
     elif res is not None:
         out.focus += [g for k in ('cut', 'internal') for g in out.layers[k]]

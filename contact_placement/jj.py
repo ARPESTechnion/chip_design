@@ -32,6 +32,12 @@ contact min_voltage_current_distance further in -- while the JJ stays along
 the JJ direction, at the JJ end, as close to the end's middle as the rules
 allow.
 
+Growth: on a flake larger than drawn, the contacts' widths, gaps, reaches
+and corner offsets (SCALED_FIELDS) grow linearly by growth_factor -- the
+inner rectangle's short side over the drawing's (d1/d2_reference_short_side),
+limited to contact_growth_min .. contact_growth_max -- keeping the drawing's
+proportions; everything else keeps its set value.
+
 Both: the JJ ends half a narrow neck before the outer rectangle (smallest
 rectangle enclosing the flake), so the outer rectangle's edge crosses the
 middle of the narrow neck; it must lie on the flake. The voltage trace,
@@ -47,15 +53,49 @@ for the GUI's device preview.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from shapely import affinity
-from shapely.geometry import LineString, Polygon, box
+from shapely.geometry import LineString, MultiPolygon, Polygon, box
 from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
 
 from .config import JJ_DIRECTIONS, JJConfig
 from .diagnostics import note
 from .geometry import ChipBounds, Point, blocking_rectangle, collides, largest_inscribed_rectangle, within_bounds
+
+SCALED_FIELDS = (
+    'current_width', 'current_overlap', 'd1_current_out_jj_side', 'd1_current_out_no_jj_side',
+    'd1_current_trace_offset', 'd2_current_out',
+    'voltage_width', 'min_voltage_current_distance', 'd1_voltage_out_jj_side', 'd1_voltage_out_no_jj_side',
+    'd2_voltage_out_trace_side', 'd2_voltage_out_no_trace_side', 'voltage_trace_width', 'voltage_trace_length',
+    'd1_voltage_trace_offset', 'd1_voltage_connector_offsets', 'd2_voltage_trace_offset',
+    'd2_voltage_connector_offset', 'voltage_trace_end_offset',
+)
+"""The contacts' widths, gaps, reaches and corner offsets: on a flake larger
+than drawn they grow linearly, keeping the drawing's proportions (user,
+2026-12-15). The JJ, its lead, the T-junction, the pads and the traces' pad
+ends keep their set values."""
+
+
+def growth_factor(cfg: JJConfig, design: int, short_side: float) -> float:
+    """How much the contacts grow: the inner rectangle's short side over the
+    design's reference short side, limited to contact_growth_min ..
+    contact_growth_max."""
+    ref = cfg.d1_reference_short_side if design == 1 else cfg.d2_reference_short_side
+    return min(cfg.contact_growth_max, max(cfg.contact_growth_min, short_side / ref))
+
+
+def scaled(cfg: JJConfig, factor: float) -> JJConfig:
+    """cfg with every SCALED_FIELDS value multiplied by factor."""
+    if factor == 1.0:
+        return cfg
+    out = {}
+    for name in SCALED_FIELDS:
+        v = getattr(cfg, name)
+        out[name] = [x * factor for x in v] if isinstance(v, list) else v * factor
+    return replace(cfg, **out)
+
 
 _BIG = 1e7
 _EPS = 1e-6
@@ -67,11 +107,14 @@ class JJResult:
     design: int                                 # 1 or 2
     angle_deg: float                            # inner rectangle's rotation from the design's zero (+ = counter-clockwise)
     direction: str                              # JJConfig.direction used
-    shapes: dict[str, list[Polygon]]            # net -> its shapes: 'current', 'voltage', 'jj'
+    shapes: dict[str, list[Polygon]]            # net -> its shapes, none overlapping: 'current' [contact, pad, trace],
+                                                # 'voltage' [contact, voltage trace, pad, connector, trace],
+                                                # 'jj' [JJ lead, pad, pad, trace, trace]
     device_area: Polygon                        # the device's square (JJConfig.device_area)
     inner_rect: Polygon                         # largest rectangle inside the flake
     outer_rect: Polygon                         # smallest rectangle enclosing the flake
     jj: Polygon | None = None                   # the JJ itself (also in shapes['jj'])
+    growth: float = 1.0                         # how much the contacts grew (growth_factor)
     pads: list[Polygon] = field(default_factory=list)   # the 4 pads (also in shapes)
     device_spacing: float = 0.0                 # JJConfig.min_device_spacing, kept clear around device_area
     notes: list[str] = field(default_factory=list)
@@ -80,6 +123,16 @@ class JJResult:
     def metal(self) -> list[Polygon]:
         """Every shape of the device (all on layer_external)."""
         return [g for shapes in self.shapes.values() for g in shapes]
+
+
+def _polygons_of(g: BaseGeometry) -> BaseGeometry | None:
+    """g without slivers left by a difference (None if nothing real is left)."""
+    if g.is_empty:
+        return None
+    if g.geom_type == 'Polygon':
+        return g if g.area > 1e-9 else None
+    parts = [p for p in getattr(g, 'geoms', []) if p.geom_type == 'Polygon' and p.area > 1e-9]
+    return parts[0] if len(parts) == 1 else (MultiPolygon(parts) if parts else None)
 
 
 def _norm90(a: float) -> float:
@@ -236,13 +289,17 @@ def place_jj(
     inner_chip, outer_chip = Polygon(rect.corners()), Polygon(outer_rr.corners())
     inner, outer, fl = to_frame(inner_chip), to_frame(outer_chip), to_frame(flake)
     theta = math.radians(abs(angle))
-    built = (_design1 if design == 1 else _design2)(cfg, inner, outer, fl, rect.width, rect.height, theta)
+    if not 0 < cfg.contact_growth_min <= cfg.contact_growth_max:
+        raise ValueError('jj.contact_growth_min must be > 0 and <= jj.contact_growth_max')
+    growth = growth_factor(cfg, design, min(rect.width, rect.height))
+    built = (_design1 if design == 1 else _design2)(scaled(cfg, growth), inner, outer, fl, rect.width, rect.height, theta)
     if built is None:
         return None
     nets, jj = built
 
     # pads and traces, then the checks, all in the drawn frame
     pads_frame: list[Polygon] = []
+    links: dict[str, list[Polygon]] = nets.pop('_links')
     for net, sx, sy, ends in (('current', -1, 1, nets.pop('_current_end')),
                               ('voltage', -1, -1, nets.pop('_voltage_end')),
                               ('jj', 1, 1, nets.pop('_jj_upper_end')),
@@ -252,8 +309,17 @@ def place_jj(
             note(f'JJ: the {net} trace to its pad crosses itself (the contact is too close to the pad corner)')
             return None
         pad = _pad(sx, sy, cfg)
-        nets[net] += [tr, pad]
+        nets[net].append(pad)
+        links[net].append(tr)
         pads_frame.append(pad)
+    # No overlaps: the CAD writes overlapping shapes twice (a double layer).
+    # Each connector / trace loses what lies on the contact, voltage trace
+    # or pad it joins, so they meet edge to edge (at a pad, along the long
+    # side of the pad_corner_overlap triangle).
+    for net, extra in links.items():
+        solid = unary_union(nets[net])
+        nets[net] += [_polygons_of(link.difference(solid)) for link in extra]
+        nets[net] = [g for g in nets[net] if g is not None]
     names = list(nets)
     for i, a in enumerate(names):
         for b in names[i + 1:]:
@@ -282,7 +348,7 @@ def place_jj(
         return None
     return JJResult(design=design, angle_deg=angle, direction=cfg.direction, shapes=shapes,
                     device_area=device_area, inner_rect=inner_chip, outer_rect=outer_chip, jj=to_chip(jj),
-                    pads=[to_chip(p) for p in pads_frame], device_spacing=cfg.min_device_spacing)
+                    pads=[to_chip(p) for p in pads_frame], device_spacing=cfg.min_device_spacing, growth=growth)
 
 
 def _design1(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry, length: float, width: float,
@@ -399,8 +465,9 @@ def _finish(cfg: JJConfig, current: Polygon, voltage: Polygon, vtrace: Polygon, 
     lead, (bx0, by0, bx1, by1) = _jj_lead(jj, cfg)
     nets = {
         'current': [current],
-        'voltage': [voltage, connector, vtrace],
+        'voltage': [voltage, vtrace],
         'jj': [lead],
+        '_links': {'current': [], 'voltage': [connector], 'jj': []},
         '_current_end': current_end,
         '_voltage_end': ((tx1, ty0), (tx0 + e0, ty0 + e1)),
         '_jj_upper_end': ((bx0, by1), (bx1, by1)),

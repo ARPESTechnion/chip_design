@@ -20,6 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from shapely.geometry import GeometryCollection, Polygon, box
+from shapely.ops import unary_union
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
@@ -94,7 +95,7 @@ class TestDesign1(unittest.TestCase):
 
     def test_voltage_trace_corner(self):
         current = self.res.shapes['current'][0].bounds
-        vtrace = self.res.shapes['voltage'][2].bounds
+        vtrace = self.res.shapes['voltage'][1].bounds
         self.assertAlmostEqual(vtrace[0], current[2] + 4.0)                  # (4, -2) from the current's corner
         self.assertAlmostEqual(vtrace[3], current[3] - 2.0)
         self.assertAlmostEqual(vtrace[2] - vtrace[0], 3.0)
@@ -119,6 +120,57 @@ class TestDesign1(unittest.TestCase):
         self.assertTrue(any(upper_left.equals(g) for g in self.res.shapes['current']))
 
 
+class TestNoOverlaps(unittest.TestCase):
+    def test_no_two_shapes_overlap(self):
+        """The CAD would write an overlap twice: every pair of shapes may only touch."""
+        for verts in (rect(10, 6, 90), rect(10, 6, 120), rect(10, 6, 60), rect(12.5, 5), rect(12.5, 5, 35)):
+            res = place_jj(verts, JJConfig(), EMPTY)
+            metal = res.metal
+            for i, a in enumerate(metal):
+                for b in metal[i + 1:]:
+                    self.assertLess(a.intersection(b).area, 1e-6)
+
+    def test_pieces_still_connected(self):
+        res = place_jj(rect(10, 6, 90), JJConfig(), EMPTY)
+        for net, shapes in res.shapes.items():
+            self.assertEqual(unary_union([g.buffer(1e-6) for g in shapes]).geom_type, 'Polygon', net)
+
+
+class TestGrowth(unittest.TestCase):
+    def test_drawn_size_not_grown(self):
+        self.assertEqual(place_jj(rect(10, 6, 90), JJConfig(), EMPTY).growth, 1.0)
+
+    def test_contacts_grow_with_proportions(self):
+        res = place_jj(rect(20, 12, 90), JJConfig(), EMPTY)              # short side ~2x the drawn 6 um
+        k = res.growth
+        self.assertTrue(1.9 < k < 2.0, k)
+        inner = res.inner_rect.bounds
+        current = res.shapes['current'][0].bounds
+        voltage = res.shapes['voltage'][0].bounds
+        vtrace = res.shapes['voltage'][1].bounds
+        self.assertAlmostEqual(current[3] - current[1], 5.0 * k)
+        self.assertAlmostEqual(current[3] - inner[1], 2.0 * k)
+        self.assertAlmostEqual(inner[0] - current[0], 10.0 * k)
+        self.assertAlmostEqual(voltage[3] - voltage[1], 2.0 * k)
+        self.assertAlmostEqual(voltage[1] - current[3], 2.0 * k)
+        self.assertAlmostEqual(vtrace[0] - current[2], 4.0 * k)
+        self.assertAlmostEqual(vtrace[3] - vtrace[1], 15.0 * k)
+        jj = res.jj.bounds                                               # the JJ keeps its size
+        self.assertAlmostEqual(jj[2] - jj[0], 4.5)
+        self.assertAlmostEqual(jj[3] - jj[1], 0.5)
+
+    def test_limits_from_config(self):
+        capped = place_jj(rect(20, 12, 90), JJConfig(contact_growth_max=1.5), EMPTY)
+        self.assertEqual(capped.growth, 1.5)
+        c = capped.shapes['current'][0].bounds
+        self.assertAlmostEqual(c[3] - c[1], 7.5)                         # current_width 5 x 1.5
+        floor = place_jj(rect(10, 6, 90), JJConfig(contact_growth_min=1.2), EMPTY)
+        self.assertEqual(floor.growth, 1.2)
+        self.assertEqual(place_jj(rect(20, 12, 90), JJConfig(contact_growth_max=1.0), EMPTY).growth, 1.0)
+        with self.assertRaises(ValueError):
+            place_jj(rect(10, 6, 90), JJConfig(contact_growth_min=2, contact_growth_max=1), EMPTY)
+
+
 class TestDesign2(unittest.TestCase):
     def test_drawing(self):
         res = place_jj(rect(12.5, 5), JJConfig(), EMPTY)
@@ -134,7 +186,7 @@ class TestDesign2(unittest.TestCase):
         self.assertAlmostEqual(voltage[0] - current[2], 2.0)
         self.assertAlmostEqual(voltage[3] - inner[3], 2.0)                   # no-trace side
         self.assertAlmostEqual(inner[1] - voltage[1], 5.0)                   # trace side
-        vtrace = res.shapes['voltage'][2].bounds
+        vtrace = res.shapes['voltage'][1].bounds
         self.assertAlmostEqual(vtrace[0], voltage[2] + 2.0)                  # (2, -4) from the voltage's corner
         self.assertAlmostEqual(vtrace[3], voltage[1] - 4.0)
 

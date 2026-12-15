@@ -665,6 +665,16 @@ the middle of the narrow neck, which fixes where the JJ ends.
   highest. The current trace goes to the upper no-JJ-side pad (the lower one
   when mirrored) and the voltage trace to the other no-JJ-side pad. The
   T-junction's two exits go to the two pads on the JJ side.
+- **No overlaps.** Shapes only touch, never overlap (the CAD would write an
+  overlap as a double layer): connectors and traces are cut back to the edge
+  of the contact, voltage trace or pad they join.
+- **Growth.** The contact values are for the drawings' flake size (inner
+  rectangle's short side `d1_reference_short_side` 6 µm / `d2_reference_short_side`
+  5 µm). On a larger flake all contact widths, lengths, gaps and corner
+  offsets grow together by short side / reference, keeping their
+  proportions, limited to `contact_growth_min` .. `contact_growth_max`
+  (default 1 .. 3, e.g. `current_width` 5 → at most 15 µm). The JJ, its lead,
+  the T-junction and the pads keep their set sizes.
 - **Spacing.** Device areas keep `min_device_spacing` (100 µm) apart, and
   Hall / Ring geometry placed later stays that far outside them. All of a
   device area must be on the chip (inside `chip_border_margin_um`).

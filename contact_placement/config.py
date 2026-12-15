@@ -394,7 +394,12 @@ class JJConfig:
     rectangle is the smallest rectangle enclosing the flake (Ring's blocking
     rectangle). The JJ lead runs from the flake toward the T-junction in
     `direction`; the JJ SIDE of a contact is the side facing that way. All
-    lengths in um. Every shape goes on layer_external (L040); no cut mask."""
+    lengths in um. Every shape goes on layer_external (L040); no cut mask.
+
+    The contact values below (current and voltage contacts, voltage trace,
+    their gaps and corner offsets) are for the flake size of the drawings; on
+    a larger flake they grow together, within contact_growth_min ..
+    contact_growth_max (see those fields, jj.SCALED_FIELDS)."""
 
     # ---- chip-wide choices ----
     direction: str = 'left_to_right'
@@ -552,6 +557,22 @@ class JJConfig:
     d2_current_out: float = 2.0
     """Design 2: the current contact reaches this far past the inner
     rectangle on both sides; its trace starts from its two upper corners."""
+
+    # ---- contact growth on larger flakes ----
+    d1_reference_short_side: float = 6.0
+    d2_reference_short_side: float = 5.0
+    """The inner rectangle's short side the contact values above are for (the
+    design drawings: Design 1 is 6 x 10 um, Design 2 is 12.5 x 5 um)."""
+
+    contact_growth_min: float = 1.0
+    contact_growth_max: float = 3.0
+    """On a flake whose inner rectangle's short side is larger than the
+    reference, the contacts' widths, lengths, gaps and corner offsets all grow
+    by (short side / reference short side), keeping their proportions --
+    limited to contact_growth_min .. contact_growth_max. So the smallest a
+    contact value can be is its value above x contact_growth_min, the largest
+    x contact_growth_max (e.g. current_width 5 um: 5 .. 15 um). 1 .. 1 = no
+    growth. The JJ, its lead, the T-junction and the pads never grow."""
 
 
 @dataclass
