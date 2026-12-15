@@ -1,0 +1,409 @@
+"""
+Josephson-junction (JJ) device placement: from a flake's real contour, build
+the JJ device of "Auto JJ Desing rules.docx" / "Design photos.pptx"
+(JJ0001\\JJ contact design on the group share): a current contact, a
+voltage contact with its voltage trace, the JJ with its narrow neck, wide
+neck, funnel and T-junction, 4 pads in a 2 x 2 block and the traces joining
+them. Every number comes from config.JJConfig, whose field docs quote the
+rule each one implements.
+
+Frames. The device is constructed in a DRAWN frame: origin at the centre of
+the inner rectangle (largest rectangle inside the flake), the JJ lead going
+to +x (the 'left_to_right' direction of the photos), +y up. The chip is
+turned into that frame by -direction (JJ_DIRECTIONS), and when the inner
+rectangle's rotation from the chosen design's zero is negative the frame is
+also mirrored top-to-bottom: the rules' negative-rotation layout (current
+contact highest) is the mirror image of the positive one (JJ highest), as
+the rotation photos show. So the construction below only ever sees a
+rotation of 0..90 degrees counter-clockwise; the result is mirrored and
+turned back.
+
+Design 1 (inner rectangle's long side across the JJ direction at zero
+angle): current and voltage contacts are horizontal strips across the inner
+rectangle -- they keep their direction at any angle and move to fit. The
+current contact overlaps the rectangle's lowest current_overlap; the voltage
+contact sits min_voltage_current_distance above it; the JJ is as high as
+min_jj_side_distance allows, at least min_jj_voltage_distance above the
+voltage contact.
+
+Design 2 (long side along the JJ direction): the contacts turn with the
+inner rectangle -- the current contact across its no-JJ end, the voltage
+contact min_voltage_current_distance further in -- while the JJ stays along
+the JJ direction, at the JJ end, as close to the end's middle as the rules
+allow.
+
+Both: the JJ ends half a narrow neck before the outer rectangle (smallest
+rectangle enclosing the flake), so the outer rectangle's edge crosses the
+middle of the narrow neck; it must lie on the flake. The voltage trace,
+connectors and traces join at the corners the rules give; the voltage and
+current traces go to the two pads on the no-JJ side (current to the upper
+one), the T-junction's two exits to the two pads on the JJ side.
+
+Pure function like place_hall / place_ring: returns the geometry or None,
+never changes `occupied`; contact_placement.diagnostics.note() records why
+for the GUI's device preview.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from shapely import affinity
+from shapely.geometry import LineString, Polygon, box
+from shapely.geometry.base import BaseGeometry
+
+from .config import JJ_DIRECTIONS, JJConfig
+from .diagnostics import note
+from .geometry import ChipBounds, Point, blocking_rectangle, collides, largest_inscribed_rectangle, within_bounds
+
+_BIG = 1e7
+_EPS = 1e-6
+_SCAN_STEP = 0.05   # um between the JJ positions tried
+
+
+@dataclass
+class JJResult:
+    design: int                                 # 1 or 2
+    angle_deg: float                            # inner rectangle's rotation from the design's zero (+ = counter-clockwise)
+    direction: str                              # JJConfig.direction used
+    shapes: dict[str, list[Polygon]]            # net -> its shapes: 'current', 'voltage', 'jj'
+    device_area: Polygon                        # the device's square (JJConfig.device_area)
+    inner_rect: Polygon                         # largest rectangle inside the flake
+    outer_rect: Polygon                         # smallest rectangle enclosing the flake
+    jj: Polygon | None = None                   # the JJ itself (also in shapes['jj'])
+    pads: list[Polygon] = field(default_factory=list)   # the 4 pads (also in shapes)
+    device_spacing: float = 0.0                 # JJConfig.min_device_spacing, kept clear around device_area
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def metal(self) -> list[Polygon]:
+        """Every shape of the device (all on layer_external)."""
+        return [g for shapes in self.shapes.values() for g in shapes]
+
+
+def _norm90(a: float) -> float:
+    """Angle (deg) folded into [-90, 90): a rectangle's axis has no direction."""
+    return (a + 90.0) % 180.0 - 90.0
+
+
+def design_and_angle(long_axis_deg: float, design: str) -> tuple[int, float]:
+    """(design, signed rotation from that design's zero) for an inner
+    rectangle whose long axis is at long_axis_deg in the drawn frame (JJ
+    along +x). Design 1's zero = long axis along y, Design 2's = along x;
+    'auto' takes the design whose zero is nearer (Design 1 on a tie)."""
+    a2 = _norm90(long_axis_deg)
+    a1 = _norm90(long_axis_deg - 90.0)
+    if design == '1' or (design == 'auto' and abs(a1) <= abs(a2)):
+        return 1, a1
+    return 2, a2
+
+
+def _band(poly: BaseGeometry, y0: float, y1: float) -> tuple[float, float] | None:
+    """x extent of `poly` within the horizontal band y0..y1 (None if it misses)."""
+    part = poly.intersection(box(-_BIG, y0, _BIG, y1))
+    if part.is_empty or part.area < 1e-9:
+        return None
+    return part.bounds[0], part.bounds[2]
+
+
+def _right_exit(poly: BaseGeometry, y: float) -> float | None:
+    """Rightmost x where the horizontal line at y leaves `poly`."""
+    part = poly.intersection(LineString([(-_BIG, y), (_BIG, y)]))
+    return None if part.is_empty else part.bounds[2]
+
+
+def _inside(a: BaseGeometry, b: BaseGeometry) -> bool:
+    return b.buffer(_EPS).contains(a)
+
+
+def _parallel_sides(inner: Polygon, design: int) -> list[LineString]:
+    """The inner rectangle's sides that run along the JJ at zero angle (the
+    rule's "Inner rectangle side parallel to JJ"): the short sides for
+    Design 1, the long sides for Design 2 -- they stay the same sides as the
+    flake turns."""
+    pts = list(inner.exterior.coords)[:4]
+    sides = [LineString([pts[i], pts[(i + 1) % 4]]) for i in range(4)]
+    sides.sort(key=lambda s: s.length)
+    return sides[:2] if design == 1 else sides[2:]
+
+
+def _jj_at(yc: float, cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry,
+           sides: list[LineString]) -> tuple[Polygon | None, str]:
+    """The JJ centred at height yc, or (None, why not)."""
+    xe = _right_exit(outer, yc)
+    if xe is None:
+        return None, 'outside the outer rectangle'
+    x_end = xe - cfg.narrow_neck_length / 2
+    jj = box(x_end - cfg.jj_length, yc - cfg.jj_width / 2, x_end, yc + cfg.jj_width / 2)
+    if not _inside(jj, flake):
+        return None, 'not entirely on the flake'
+    over = jj.intersection(inner)
+    if over.is_empty or over.area < 1e-9:
+        return None, 'not over the inner rectangle'
+    if any(jj.distance(s) < cfg.min_jj_side_distance - 1e-9 for s in sides):
+        return None, f'closer than min_jj_side_distance ({cfg.min_jj_side_distance:g}) to an inner rectangle side'
+    return jj, ''
+
+
+def _jj_lead(jj: Polygon, cfg: JJConfig) -> tuple[Polygon, tuple[float, float, float, float]]:
+    """The JJ plus its taper, narrow neck, wide neck, funnel and T-junction,
+    one polygon along +x; and the T exits bar's bounds."""
+    x0, y0, x1, y1 = jj.bounds
+    yc = (y0 + y1) / 2
+    x = x1
+    profile = [(x0, cfg.jj_width / 2), (x1, cfg.jj_width / 2)]
+
+    def add(length: float, width: float) -> None:
+        nonlocal x
+        x += length
+        profile.append((x, width / 2))
+
+    add(cfg.jj_taper_length, cfg.narrow_neck_width)
+    add(cfg.narrow_neck_length - cfg.jj_taper_length, cfg.narrow_neck_width)
+    add(cfg.wide_neck_taper_length, cfg.wide_neck_width)
+    add(cfg.wide_neck_length, cfg.wide_neck_width)
+    add(cfg.funnel_length, cfg.funnel_width)
+    add(cfg.t_entry_length, cfg.t_entry_width)
+    add(cfg.t_taper_length, cfg.t_taper_width)
+    half_bar = cfg.t_exit_width / 2
+    profile += [(x, half_bar), (x + cfg.t_exit_length, half_bar)]
+    bar = (x, yc - half_bar, x + cfg.t_exit_length, yc + half_bar)
+    top = [(px, yc + hw) for px, hw in profile]
+    bottom = [(px, yc - hw) for px, hw in reversed(profile)]
+    return Polygon(top + bottom), bar
+
+
+def _pad(sx: int, sy: int, cfg: JJConfig) -> Polygon:
+    g, s = cfg.pad_spacing / 2, cfg.pad_size
+    xa, xb = sorted((sx * g, sx * (g + s)))
+    ya, yb = sorted((sy * g, sy * (g + s)))
+    return box(xa, ya, xb, yb)
+
+
+def _trace(a: Point, b: Point, sx: int, sy: int, cfg: JJConfig) -> Polygon | None:
+    """Trace from a contact's two end points to the inner corner of pad
+    (sx, sy), overlapping that corner in the pad_corner_overlap triangle."""
+    g, leg = cfg.pad_spacing / 2, cfg.pad_corner_overlap
+    corner = (sx * g, sy * g)
+    p1, p2 = (sx * (g + leg), sy * g), (sx * g, sy * (g + leg))
+    options = [Polygon([a, b, p2, corner, p1]), Polygon([a, b, p1, corner, p2])]
+    valid = [p for p in options if p.is_valid and p.area > 0]
+    return min(valid, key=lambda p: p.length) if valid else None
+
+
+def place_jj(
+    flake_vertices_um: list[Point],
+    config: JJConfig,
+    occupied: BaseGeometry,
+    chip_bounds: ChipBounds | None = None,
+    other_devices: BaseGeometry | None = None,
+) -> JJResult | None:
+    """Attempt a JJ device on one flake. Returns None (drop the flake for JJ
+    -- never partial geometry) if a rule or collision check fails.
+    other_devices: earlier JJ device areas, kept min_device_spacing away."""
+    cfg = config
+    if cfg.direction not in JJ_DIRECTIONS:
+        raise ValueError(f"jj.direction must be one of {list(JJ_DIRECTIONS)}, got {cfg.direction!r}")
+    if 2 * cfg.pad_size + cfg.pad_spacing > cfg.device_area + 1e-9:
+        note(f'JJ: device_area ({cfg.device_area:g}) cannot hold the pads (2 x pad_size + pad_spacing = '
+             f'{2 * cfg.pad_size + cfg.pad_spacing:g})')
+        return None
+    try:
+        rect = largest_inscribed_rectangle(flake_vertices_um).with_long_axis_as('x')
+    except ValueError:
+        note('JJ: the flake is too small to measure')
+        return None
+    outer_rr = blocking_rectangle(flake_vertices_um)
+    flake = Polygon(flake_vertices_um)
+    if not flake.is_valid:
+        flake = flake.buffer(0)
+
+    turn = JJ_DIRECTIONS[cfg.direction]
+    design, angle = design_and_angle(math.degrees(rect.angle_rad) - turn, str(cfg.design))
+    mirror = angle < -1e-9
+    cx, cy = rect.center
+
+    def to_frame(g: BaseGeometry) -> BaseGeometry:
+        g = affinity.rotate(affinity.translate(g, -cx, -cy), -turn, origin=(0, 0))
+        return affinity.scale(g, 1, -1, origin=(0, 0)) if mirror else g
+
+    def to_chip(g: BaseGeometry) -> BaseGeometry:
+        if mirror:
+            g = affinity.scale(g, 1, -1, origin=(0, 0))
+        return affinity.translate(affinity.rotate(g, turn, origin=(0, 0)), cx, cy)
+
+    inner_chip, outer_chip = Polygon(rect.corners()), Polygon(outer_rr.corners())
+    inner, outer, fl = to_frame(inner_chip), to_frame(outer_chip), to_frame(flake)
+    theta = math.radians(abs(angle))
+    built = (_design1 if design == 1 else _design2)(cfg, inner, outer, fl, rect.width, rect.height, theta)
+    if built is None:
+        return None
+    nets, jj = built
+
+    # pads and traces, then the checks, all in the drawn frame
+    pads_frame: list[Polygon] = []
+    for net, sx, sy, ends in (('current', -1, 1, nets.pop('_current_end')),
+                              ('voltage', -1, -1, nets.pop('_voltage_end')),
+                              ('jj', 1, 1, nets.pop('_jj_upper_end')),
+                              ('jj', 1, -1, nets.pop('_jj_lower_end'))):
+        tr = _trace(*ends, sx, sy, cfg)
+        if tr is None:
+            note(f'JJ: the {net} trace to its pad crosses itself (the contact is too close to the pad corner)')
+            return None
+        pad = _pad(sx, sy, cfg)
+        nets[net] += [tr, pad]
+        pads_frame.append(pad)
+    names = list(nets)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            gap = min(p.distance(q) for p in nets[a] for q in nets[b])
+            if gap < cfg.min_net_gap - 1e-9:
+                note(f'JJ: the {a} and {b} metal come {gap:.2f} um apart, closer than min_net_gap ({cfg.min_net_gap:g})')
+                return None
+    half = cfg.device_area / 2
+    area_frame = box(-half, -half, half, half)
+    if any(not _inside(p, area_frame) for shapes in nets.values() for p in shapes):
+        note(f'JJ: the device does not fit in device_area ({cfg.device_area:g} um square): flake too large')
+        return None
+
+    shapes = {k: [to_chip(p) for p in v] for k, v in nets.items()}
+    device_area = to_chip(area_frame)
+    if not within_bounds(device_area, chip_bounds):
+        note('JJ: the device area is too close to the chip edge (chip_border_margin_um)')
+        return None
+    metal = [p for v in shapes.values() for p in v]
+    if any(collides(p, occupied) for p in metal):
+        note('JJ: the device overlaps another flake or something already placed')
+        return None
+    if other_devices is not None and not other_devices.is_empty \
+            and device_area.distance(other_devices) < cfg.min_device_spacing - 1e-9:
+        note(f'JJ: closer than min_device_spacing ({cfg.min_device_spacing:g} um) to another JJ device')
+        return None
+    return JJResult(design=design, angle_deg=angle, direction=cfg.direction, shapes=shapes,
+                    device_area=device_area, inner_rect=inner_chip, outer_rect=outer_chip, jj=to_chip(jj),
+                    pads=[to_chip(p) for p in pads_frame], device_spacing=cfg.min_device_spacing)
+
+
+def _design1(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry, length: float, width: float,
+             theta: float):
+    """Design 1 in the drawn frame (see module docstring). Returns
+    ({net: shapes, '_<net>_end': (a, b)}, jj) or None."""
+    ix0, iy0, ix1, iy1 = inner.bounds
+    c_top = iy0 + cfg.current_overlap
+    c_bot = c_top - cfg.current_width
+    ext = _band(inner, c_bot, c_top)
+    if ext is None:
+        note('JJ (design 1): no room for the current contact')
+        return None
+    current = box(ext[0] - cfg.d1_current_out_no_jj_side, c_bot, ext[1] + cfg.d1_current_out_jj_side, c_top)
+    v_bot = c_top + cfg.min_voltage_current_distance
+    v_top = v_bot + cfg.voltage_width
+    ext = _band(inner, v_bot, v_top)
+    if ext is None or v_top > iy1:
+        note('JJ (design 1): the inner rectangle is too short for the current contact, the voltage contact '
+             '(min_voltage_current_distance, voltage_width) and the JJ')
+        return None
+    voltage = box(ext[0] - cfg.d1_voltage_out_no_jj_side, v_bot, ext[1] + cfg.d1_voltage_out_jj_side, v_top)
+
+    # the JJ: as high as the rules allow, above the voltage contact
+    hw = cfg.jj_width / 2
+    sides = _parallel_sides(inner, 1)
+    yc, lowest = iy1 - cfg.min_jj_side_distance - hw, v_top + cfg.min_jj_voltage_distance + hw
+    jj, first_why = None, 'the inner rectangle is too short'
+    while yc >= lowest - 1e-9:
+        jj, why = _jj_at(yc, cfg, inner, outer, flake, sides)
+        if jj is not None and jj.distance(voltage) >= cfg.min_jj_voltage_distance - 1e-9:
+            break
+        if jj is not None:
+            why = f'closer than min_jj_voltage_distance ({cfg.min_jj_voltage_distance:g}) to the voltage contact'
+        if yc == iy1 - cfg.min_jj_side_distance - hw:
+            first_why = why
+        jj, yc = None, yc - _SCAN_STEP
+    if jj is None:
+        note(f'JJ (design 1): no place for the JJ above the voltage contact (highest position: {first_why})')
+        return None
+
+    cx0, cy0, cx1, cy1 = current.bounds
+    vx0, vy0, vx1, vy1 = voltage.bounds
+    ox, oy = cfg.d1_voltage_trace_offset
+    tx0, ty1 = cx1 + ox, cy1 + oy
+    vtrace = box(tx0, ty1 - cfg.voltage_trace_length, tx0 + cfg.voltage_trace_width, ty1)
+    a0, a1, b0, b1 = cfg.d1_voltage_connector_offsets
+    connector = Polygon([(vx1, vy1), (tx0 + cfg.voltage_trace_width, ty1), (tx0 + b0, ty1 + b1), (vx1 + a0, vy0 + a1)])
+    return _finish(cfg, current, voltage, vtrace, connector, jj,
+                   current_end=((cx0, cy0), (cx0 + cfg.d1_current_trace_offset[0], cy1 + cfg.d1_current_trace_offset[1])))
+
+
+def _design2(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry, length: float, width: float,
+             theta: float):
+    """Design 2 in the drawn frame (see module docstring)."""
+    u = (math.cos(theta), math.sin(theta))     # along the inner rectangle, toward the JJ end
+    v = (-math.sin(theta), math.cos(theta))    # across it, up
+
+    def at(a: float, b: float) -> Point:
+        return a * u[0] + b * v[0], a * u[1] + b * v[1]
+
+    def quad(a0: float, a1: float, b0: float, b1: float) -> Polygon:
+        return Polygon([at(a0, b0), at(a1, b0), at(a1, b1), at(a0, b1)])
+
+    L, W = length, width
+    ca0, ca1 = -L / 2 - (cfg.current_width - cfg.current_overlap), -L / 2 + cfg.current_overlap
+    cb0, cb1 = -W / 2 - cfg.d2_current_out, W / 2 + cfg.d2_current_out
+    current = quad(ca0, ca1, cb0, cb1)
+    va0 = ca1 + cfg.min_voltage_current_distance
+    va1 = va0 + cfg.voltage_width
+    vb0, vb1 = -W / 2 - cfg.d2_voltage_out_trace_side, W / 2 + cfg.d2_voltage_out_no_trace_side
+    if va1 > L / 2:
+        note('JJ (design 2): the inner rectangle is too short for the current and voltage contacts')
+        return None
+    voltage = quad(va0, va1, vb0, vb1)
+
+    # the JJ: along +x at the JJ end, nearest the end's middle first
+    hw = cfg.jj_width / 2
+    sides = _parallel_sides(inner, 2)
+    _, iy0, _, iy1 = inner.bounds
+    mid = at(L / 2, 0.0)[1]
+    n = int((iy1 - iy0) / _SCAN_STEP) + 1
+    heights = sorted((iy0 + hw + i * _SCAN_STEP for i in range(n) if iy0 + hw + i * _SCAN_STEP <= iy1 - hw),
+                     key=lambda y: abs(y - mid))
+    jj, first_why = None, 'the inner rectangle is too narrow'
+    for k, yc in enumerate(heights):
+        jj, why = _jj_at(yc, cfg, inner, outer, flake, sides)
+        if jj is not None and jj.distance(voltage) < cfg.min_jj_voltage_distance - 1e-9:
+            jj, why = None, f'closer than min_jj_voltage_distance ({cfg.min_jj_voltage_distance:g}) to the voltage contact'
+        if k == 0:
+            first_why = why
+        if jj is not None:
+            break
+    if jj is None:
+        note(f'JJ (design 2): no place for the JJ at the JJ end (at the middle of the end: {first_why})')
+        return None
+
+    corner = at(va1, vb0)                       # voltage contact's lower JJ-side corner
+    ox, oy = cfg.d2_voltage_trace_offset
+    tx0, ty1 = corner[0] + ox, corner[1] + oy
+    vtrace = box(tx0, ty1 - cfg.voltage_trace_length, tx0 + cfg.voltage_trace_width, ty1)
+    b0, b1 = cfg.d2_voltage_connector_offset
+    connector = Polygon([at(va0, vb0), corner, (tx0 + cfg.voltage_trace_width, ty1), (tx0 + b0, ty1 + b1)])
+    return _finish(cfg, current, voltage, vtrace, connector, jj, current_end=(at(ca0, cb1), at(ca1, cb1)))
+
+
+def _finish(cfg: JJConfig, current: Polygon, voltage: Polygon, vtrace: Polygon, connector: Polygon, jj: Polygon,
+            current_end: tuple[Point, Point]):
+    if not connector.is_valid or connector.area <= 0:
+        note('JJ: the voltage connector crosses itself (voltage trace offsets)')
+        return None
+    tx0, ty0, tx1, _ = vtrace.bounds
+    e0, e1 = cfg.voltage_trace_end_offset
+    lead, (bx0, by0, bx1, by1) = _jj_lead(jj, cfg)
+    nets = {
+        'current': [current],
+        'voltage': [voltage, connector, vtrace],
+        'jj': [lead],
+        '_current_end': current_end,
+        '_voltage_end': ((tx1, ty0), (tx0 + e0, ty0 + e1)),
+        '_jj_upper_end': ((bx0, by1), (bx1, by1)),
+        '_jj_lower_end': ((bx0, by0), (bx1, by0)),
+    }
+    return nets, jj

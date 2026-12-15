@@ -2,14 +2,14 @@
 Per-run orchestration: load every chosen flake across ALL images processed
 by a grid_preperation run (`<grid_preperation_output_dir>/flakes/*.json` --
 already real flake_detection contours+scores, transformed to absolute chip
-um by grid_preperation's own calibration), try Hall then Ring placement for
-each in descending score order, sharing ONE globally-growing `occupied`
+um by grid_preperation's own calibration), try JJ (when num_jjs_to_try > 0),
+then Hall, then Ring placement for each in descending score order, sharing ONE globally-growing `occupied`
 state.
 
 Global, not per-image, per the user's explicit direction: every image's
 flake vertices already live in the SAME absolute chip coordinate system
 (grid_preperation places each image at its own grid-derived position), so
-`num_halls_to_try`/`num_rings_to_try` are whole-run budgets and a flake's
+`num_jjs_to_try`/`num_halls_to_try`/`num_rings_to_try` are whole-run budgets and a flake's
 contacts must avoid every earlier flake's placed geometry AND every chosen
 flake's own body -- not just flakes from the same source image.
 
@@ -35,6 +35,7 @@ from .cif_export import chip_bounds_from_cif, find_working_template
 from .config import ContactPlacementConfig
 from .geometry import ChipBounds, Point, largest_inscribed_rectangle
 from .hall import HallResult, place_hall
+from .jj import JJResult, place_jj
 from .ring import RingResult, place_ring
 
 
@@ -49,8 +50,8 @@ class FlakeCandidate:
 @dataclass
 class PlacementResult:
     candidate: FlakeCandidate
-    mode: Literal['hall', 'ring'] | None
-    result: HallResult | RingResult | None
+    mode: Literal['hall', 'ring', 'jj'] | None
+    result: HallResult | RingResult | JJResult | None
     exit_side: float | None = None       # search strategy only: Ring exit side
     distance_level: int | None = None    # search strategy only: Ring pad distance level (0 = farthest)
     value: float | None = None           # search strategy only: objective value this placement added
@@ -77,15 +78,35 @@ def _load_candidates(grid_preperation_output_dir: Path, min_flake_score: float) 
     return candidates
 
 
-def _committed_geometry(mode: Literal['hall', 'ring'], result: HallResult | RingResult) -> BaseGeometry:
+def placement_shapes(mode: str, result) -> dict[str, list[BaseGeometry]]:
+    """A placement's shapes by layer role -- 'cut' (L041), 'internal' (L042),
+    'external' (L040) -- for every device type: the CIF writer, the review
+    window and the GUI preview all draw from this."""
+    if mode == 'jj':
+        return {'cut': [], 'internal': [], 'external': list(result.metal)}
+    external = [g for p in result.external for g in (p.pad, p.arm)]
+    if mode == 'ring':
+        external += list(result.arrows)
+    return {'cut': [result.cut_mask], 'internal': list(result.internal_contacts), 'external': external}
+
+
+def placement_pads(mode: str, result) -> list[BaseGeometry]:
+    """The bond pads of a placement (Hall / Ring keep min_pad_spacing from these)."""
+    if mode == 'jj':
+        return list(result.pads)
+    return [p.pad for p in result.external]
+
+
+def _committed_geometry(mode: Literal['hall', 'ring', 'jj'], result) -> BaseGeometry:
     """Every shape a successful placement adds to `occupied` -- cut mask,
     internal contacts, and external pads/arms, plus Ring's arrow
-    decorations (also real L040 geometry, must avoid later flakes too)."""
-    pieces = [result.cut_mask, *result.internal_contacts]
-    pieces += [p.pad for p in result.external] + [p.arm for p in result.external]
-    if mode == 'ring':
-        pieces += result.arrows
-    return unary_union(pieces)
+    decorations (also real L040 geometry, must avoid later flakes too).
+    A JJ device claims its whole device area grown by min_device_spacing
+    ("Minimal device spacing 100 um between devices"): nothing placed later
+    may come that close."""
+    if mode == 'jj':
+        return result.device_area.buffer(result.device_spacing, join_style=2)
+    return unary_union([g for shapes in placement_shapes(mode, result).values() for g in shapes])
 
 
 def place_all(config: ContactPlacementConfig) -> list[PlacementResult]:
@@ -130,17 +151,57 @@ def place_all(config: ContactPlacementConfig) -> list[PlacementResult]:
             chip_bounds = (minx + m, miny + m, maxx - m, maxy - m)
 
     candidates = _load_candidates(grid_dir, config.min_flake_score)
+    return place_candidates(config, candidates, chip_bounds)
 
+
+def place_candidates(config: ContactPlacementConfig, candidates: list[FlakeCandidate],
+                     chip_bounds: ChipBounds | None) -> list[PlacementResult]:
+    """place_all's work once the candidates and chip bounds are known: JJ
+    first (greedy, up to num_jjs_to_try attempts), then Hall / Ring on the
+    flakes left, by search.strategy, kept clear of the JJ devices."""
+    if config.search.strategy not in ('search', 'greedy'):
+        raise ValueError(f"search.strategy must be 'search' or 'greedy', got {config.search.strategy!r}")
+    jj_done, jj_geom = _place_jj_greedy(config, candidates, chip_bounds)
+    rest = [c for c in candidates if id(c) not in jj_done]
     if config.search.strategy == 'search':
         from .search import place_all_search
-        return place_all_search(config, candidates, chip_bounds)
-    if config.search.strategy != 'greedy':
-        raise ValueError(f"search.strategy must be 'search' or 'greedy', got {config.search.strategy!r}")
-    return _place_greedy(config, candidates, chip_bounds)
+        others = place_all_search(config, rest, chip_bounds, obstacles=jj_geom)
+    else:
+        others = _place_greedy(config, rest, chip_bounds, obstacles=jj_geom)
+    by_id = {id(r.candidate): r for r in others}
+    return [jj_done.get(id(c)) or by_id[id(c)] for c in candidates]
+
+
+def _place_jj_greedy(config: ContactPlacementConfig, candidates: list[FlakeCandidate],
+                     chip_bounds: ChipBounds | None) -> tuple[dict[int, PlacementResult], BaseGeometry]:
+    """JJ attempts in score order, up to config.num_jjs_to_try (failed attempts
+    count). Returns the placed ones by id(candidate), and what they claim
+    (each device area grown by min_device_spacing) for everything placed
+    after them."""
+    done: dict[int, PlacementResult] = {}
+    claimed: BaseGeometry = GeometryCollection()
+    if config.num_jjs_to_try <= 0:
+        return done, claimed
+    bodies = {id(c): ShapelyPolygon(c.vertices_um) for c in candidates}
+    bodies = {k: (b if b.is_valid else b.buffer(0)) for k, b in bodies.items()}
+    areas: BaseGeometry = GeometryCollection()
+    attempts = 0
+    for candidate in candidates:
+        if attempts >= config.num_jjs_to_try:
+            break
+        attempts += 1
+        others = [b for k, b in bodies.items() if k != id(candidate)]
+        occupied = unary_union([claimed, *others]) if others else claimed
+        res = place_jj(candidate.vertices_um, config.jj, occupied, chip_bounds, areas)
+        if res is not None:
+            done[id(candidate)] = PlacementResult(candidate=candidate, mode='jj', result=res)
+            areas = unary_union([areas, res.device_area])
+            claimed = unary_union([claimed, _committed_geometry('jj', res)])
+    return done, claimed
 
 
 def _place_greedy(config: ContactPlacementConfig, candidates: list[FlakeCandidate],
-                  chip_bounds: ChipBounds | None) -> list[PlacementResult]:
+                  chip_bounds: ChipBounds | None, obstacles: BaseGeometry | None = None) -> list[PlacementResult]:
     """The original one-pass placement: Hall attempts in score order (up to
     num_halls_to_try, size-gated), then Ring attempts over the rest (up to
     num_rings_to_try). Also the search's starting layout (search.py)."""
@@ -156,7 +217,8 @@ def _place_greedy(config: ContactPlacementConfig, candidates: list[FlakeCandidat
     # body, so an early flake's contacts still can't intrude into a later,
     # not-yet-processed flake's body, without self-colliding.
     bodies: dict[int, BaseGeometry] = {id(c): ShapelyPolygon(c.vertices_um) for c in candidates}
-    occupied_contacts: BaseGeometry = GeometryCollection()
+    # obstacles: what was placed before this pass (the JJ devices' claimed areas)
+    occupied_contacts: BaseGeometry = obstacles if obstacles is not None else GeometryCollection()
     # Pads placed so far, kept separately too: a new pad must keep
     # min_pad_spacing from these, not merely avoid overlapping them.
     placed_pads: BaseGeometry = GeometryCollection()

@@ -516,7 +516,7 @@ class RunTab(QWidget):
         elif kind == 'summary' and stage == 'contacts':
             self.status_label.setText(
                 f"Contacts: {ev['placed']}/{ev['candidates']} flakes placed "
-                f"({ev['hall']} Hall, {ev['ring']} Ring; {ev.get('strategy', '')})")
+                f"({ev.get('jj', 0)} JJ, {ev['hall']} Hall, {ev['ring']} Ring; {ev.get('strategy', '')})")
         elif kind == 'run' and ev.get('state') == 'error':
             self.status_label.setText(f"<span style='color:#c62828'>Error: {ev.get('message')}</span>")
 

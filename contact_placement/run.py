@@ -91,18 +91,19 @@ def run(config: ContactPlacementConfig) -> list[dict]:
     print("Placing contacts...")
     results = place_all(config)
     placed = [r for r in results if r.mode is not None]
+    n = {m: sum(1 for r in placed if r.mode == m) for m in ('jj', 'hall', 'ring')}
     _progress('summary', stage='contacts', candidates=len(results), placed=len(placed),
-              hall=sum(1 for r in placed if r.mode == 'hall'), ring=sum(1 for r in placed if r.mode == 'ring'),
-              strategy=config.search.strategy)
+              hall=n['hall'], ring=n['ring'], jj=n['jj'], strategy=config.search.strategy)
     print(f"{len(placed)}/{len(results)} flakes placed "
-          f"({sum(1 for r in placed if r.mode == 'hall')} hall, "
-          f"{sum(1 for r in placed if r.mode == 'ring')} ring)")
+          f"({n['jj']} JJ, {n['hall']} hall, {n['ring']} ring)")
 
     summary = [
         {
             'image': r.candidate.image, 'flake_index': r.candidate.flake_index,
             'final_score': r.candidate.final_score, 'mode': r.mode,
             'exit_side': r.exit_side, 'distance_level': r.distance_level,
+            'jj_design': r.result.design if r.mode == 'jj' else None,
+            'jj_angle_deg': round(r.result.angle_deg, 2) if r.mode == 'jj' else None,
             'objective_value': r.value, 'weighted_value': r.weighted_value,
         }
         for r in results

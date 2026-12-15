@@ -378,6 +378,182 @@ class SearchConfig:
     the best complete layout found so far is used."""
 
 
+JJ_DIRECTIONS = {'left_to_right': 0.0, 'down_to_up': 90.0, 'right_to_left': 180.0, 'up_to_down': 270.0}
+"""jj.direction -> how far (degrees, counter-clockwise) the drawn
+'left_to_right' device is turned."""
+
+
+@dataclass
+class JJConfig:
+    """Josephson-junction (JJ) device -- see "Auto JJ Desing rules.docx" and
+    "Design photos.pptx" (JJ0001\\JJ contact design on the group share), and
+    contact_placement/jj.py for how the rules become geometry.
+
+    Words used below (all as in the rules): the INNER rectangle is the
+    largest rectangle inside the flake (Hall's flake box); the OUTER
+    rectangle is the smallest rectangle enclosing the flake (Ring's blocking
+    rectangle). The JJ lead runs from the flake toward the T-junction in
+    `direction`; the JJ SIDE of a contact is the side facing that way. All
+    lengths in um. Every shape goes on layer_external (L040); no cut mask."""
+
+    # ---- chip-wide choices ----
+    direction: str = 'left_to_right'
+    """The JJ direction, one per chip: 'left_to_right' (the JJ lead leaves
+    the flake to the right, as drawn in the design photos), 'right_to_left',
+    'down_to_up' or 'up_to_down'. The whole device is drawn for
+    'left_to_right' and turned by 90/180/270 degrees for the others."""
+
+    design: str = 'auto'
+    """'auto' (per flake: Design 1 when the inner rectangle's long side is
+    within 45 deg of perpendicular to the JJ direction, else Design 2), '1'
+    or '2' (every flake). Design 1: zero angle = long side across the JJ
+    direction; the contacts keep their direction and move to fit. Design 2:
+    zero angle = long side along the JJ direction; the contacts turn with
+    the flake, the JJ does not. Positive rotation = counter-clockwise: the
+    JJ is the highest part; for negative rotation the device is mirrored so
+    the current contact is the highest."""
+
+    # ---- pads and traces ----
+    pad_size: float = 200.0
+    """Each of the 4 pads is pad_size x pad_size ("Pad area 200 x 200")."""
+
+    pad_spacing: float = 200.0
+    """Gap between neighbouring pads, both ways ("pads spaced (200,200)"):
+    the 2 x 2 pads are centred on the inner rectangle."""
+
+    device_area: float = 600.0
+    """The square each device occupies ("Device area 600X600"), centred on
+    the inner rectangle; must hold the pads (2 x pad_size + pad_spacing).
+    All of it must be on the chip, and every shape of the device inside it."""
+
+    min_device_spacing: float = 100.0
+    """"Minimal device spacing 100 um between devices": two JJ device areas
+    keep this far apart, and later Hall / Ring geometry stays this far
+    outside a JJ device area."""
+
+    pad_corner_overlap: float = 15.0
+    """A trace overlaps its pad's inner corner in a triangle with 15 um legs
+    along the two pad edges; the trace's end is that triangle's long side."""
+
+    min_net_gap: float = 1.0
+    """Smallest gap allowed between the current, voltage and JJ metal (each
+    contact with its traces and pad); a layout closer than this is dropped."""
+
+    # ---- JJ and its lead ----
+    jj_length: float = 4.5
+    jj_width: float = 0.5
+    """The JJ itself: jj_length x jj_width ("JJ length 4.5 um (min value)",
+    "JJ width 0.5 um (min value)"), lying only on the flake, along the JJ
+    direction."""
+
+    min_jj_voltage_distance: float = 1.0
+    """"minimal JJ-voltage distance 1 um"."""
+
+    min_jj_side_distance: float = 0.5
+    """"minimal JJ-Inner rectangle side parallel to JJ distance 0.5 um": the
+    part of the JJ over the inner rectangle keeps this much rectangle above
+    and below it. Design 1 puts the JJ as high as this allows."""
+
+    jj_taper_length: float = 0.1
+    """The JJ narrows from jj_width to narrow_neck_width over this length."""
+
+    narrow_neck_length: float = 1.0
+    narrow_neck_width: float = 0.4
+    """Narrow neck: narrow_neck_length long including the JJ taper,
+    narrow_neck_width wide ("0.4 um (Max)"). The outer rectangle's edge is at
+    the middle of its length, which fixes where the JJ ends."""
+
+    wide_neck_taper_length: float = 0.6
+    wide_neck_width: float = 1.0
+    wide_neck_length: float = 4.4
+    """The lead grows from narrow_neck_width to wide_neck_width over
+    wide_neck_taper_length, then runs wide_neck_length at wide_neck_width
+    ("1 um (minimal)", "4.4 um (minimal)")."""
+
+    funnel_length: float = 20.0
+    funnel_width: float = 20.0
+    """Funnel: grows from wide_neck_width to funnel_width over funnel_length."""
+
+    t_entry_length: float = 15.0
+    t_entry_width: float = 20.0
+    t_taper_length: float = 5.0
+    t_taper_width: float = 30.0
+    t_exit_length: float = 20.0
+    t_exit_width: float = 80.0
+    """T-junction: the entry (t_entry_length x t_entry_width), growing to
+    t_taper_width over t_taper_length, then the exits bar, t_exit_length
+    along the JJ direction and t_exit_width across it. Each end of the bar
+    connects by its two corners to a trace to one pad."""
+
+    # ---- voltage contact ----
+    voltage_width: float = 2.0
+    """Voltage contact width ("2 um (min)")."""
+
+    min_voltage_current_distance: float = 2.0
+    """"Voltage to current contact 2 um (min)": the voltage contact is placed
+    this far from the current contact."""
+
+    voltage_trace_width: float = 3.0
+    voltage_trace_length: float = 15.0
+    """The voltage trace rectangle, 3 um wide and 15 um high, between the
+    voltage contact and the trace to its pad."""
+
+    d1_voltage_out_jj_side: float = 4.0
+    d1_voltage_out_no_jj_side: float = 2.0
+    """Design 1: how far the voltage contact reaches past the inner
+    rectangle on the JJ side / the other side."""
+
+    d1_voltage_trace_offset: list[float] = field(default_factory=lambda: [4.0, -2.0])
+    """Design 1: the voltage trace's upper no-JJ-side corner sits this far
+    (x, y) from the current contact's upper JJ-side corner."""
+
+    d1_voltage_connector_offsets: list[float] = field(default_factory=lambda: [-1.0, 0.0, 0.0, -2.0])
+    """Design 1, connector from the voltage contact to the voltage trace
+    (their top JJ-side corners are joined): the point (first two numbers)
+    from the voltage contact's lower JJ-side corner joins the point (last
+    two) from the voltage trace's upper no-JJ-side corner."""
+
+    d2_voltage_out_trace_side: float = 5.0
+    d2_voltage_out_no_trace_side: float = 2.0
+    """Design 2: how far the voltage contact reaches past the inner
+    rectangle on the voltage-trace side / the other side."""
+
+    d2_voltage_trace_offset: list[float] = field(default_factory=lambda: [2.0, -4.0])
+    """Design 2: the voltage trace's upper no-JJ-side corner sits this far
+    (x, y) from the voltage contact's lower JJ-side corner."""
+
+    d2_voltage_connector_offset: list[float] = field(default_factory=lambda: [0.0, -2.0])
+    """Design 2, connector (the JJ-side corners are joined): this point from
+    the voltage trace's upper no-JJ-side corner joins the voltage contact's
+    other lower corner."""
+
+    voltage_trace_end_offset: list[float] = field(default_factory=lambda: [0.0, 2.0])
+    """Both designs: the trace to the voltage pad starts at the voltage
+    trace's lower JJ-side corner and at this point from its lower
+    no-JJ-side corner."""
+
+    # ---- current contact ----
+    current_width: float = 5.0
+    current_overlap: float = 2.0
+    """Current contact: current_width wide, overlapping the inner rectangle
+    by current_overlap ("Current width 5 um, current width inner rectangular
+    overlap 2 um")."""
+
+    d1_current_out_jj_side: float = 2.0
+    d1_current_out_no_jj_side: float = 10.0
+    """Design 1: how far the current contact reaches past the inner
+    rectangle on the JJ side / the other side."""
+
+    d1_current_trace_offset: list[float] = field(default_factory=lambda: [2.0, 0.0])
+    """Design 1: the trace to the current pad starts at the current contact's
+    lower no-JJ-side corner and at this point from its upper no-JJ-side
+    corner."""
+
+    d2_current_out: float = 2.0
+    """Design 2: the current contact reaches this far past the inner
+    rectangle on both sides; its trace starts from its two upper corners."""
+
+
 @dataclass
 class ContactPlacementConfig:
     """
@@ -466,6 +642,13 @@ class ContactPlacementConfig:
     below which Hall isn't attempted for that flake. See
     min_flake_length_for_hall."""
 
+    num_jjs_to_try: int = 0
+    """Josephson-junction (JJ) devices: cap on how many flakes get a JJ
+    placement ATTEMPT (in score order, failed attempts count). JJ is tried
+    FIRST, before Hall and Ring, which then work on the flakes left over
+    (with either search.strategy -- the JJ pass itself is always greedy).
+    0 = JJ off, as for every profile made before JJ existed. See `jj`."""
+
     num_rings_to_try: int = 10
     """"Number of rings to try to rich". With search.strategy 'search': the
     most Ring placements allowed in the final layout (0 = Ring off). With
@@ -478,6 +661,7 @@ class ContactPlacementConfig:
 
     hall: HallConfig = field(default_factory=HallConfig)
     ring: RingConfig = field(default_factory=RingConfig)
+    jj: JJConfig = field(default_factory=JJConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
 
     # ------------------------------------------------------------------ #
@@ -513,6 +697,12 @@ class ContactPlacementConfig:
             data['hall'] = HallConfig(**{k: v for k, v in data['hall'].items() if not k.startswith('_')})
         if 'ring' in data:
             data['ring'] = RingConfig(**{k: v for k, v in data['ring'].items() if not k.startswith('_')})
+        if 'jj' in data:
+            data['jj'] = JJConfig(**{k: v for k, v in data['jj'].items() if not k.startswith('_')})
+            if data['jj'].direction not in JJ_DIRECTIONS:
+                raise ValueError(f"jj.direction must be one of {list(JJ_DIRECTIONS)}, got {data['jj'].direction!r}")
+            if str(data['jj'].design) not in ('auto', '1', '2'):
+                raise ValueError(f"jj.design must be 'auto', '1' or '2', got {data['jj'].design!r}")
         if 'search' in data:
             data['search'] = SearchConfig(**{k: v for k, v in data['search'].items() if not k.startswith('_')})
         return cls(**data)

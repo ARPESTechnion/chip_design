@@ -10,6 +10,7 @@ folder:
   - flakes placed with a contact scheme (contact_placement stage, mode != None)
   - flakes placed in 'hall' mode
   - flakes placed in 'ring' mode
+  - flakes placed in 'jj' mode (Josephson-junction device)
 
 Usage:
     python summarize_pipeline_run.py pipeline_runs/TaS2009 --name TaS2009
@@ -88,15 +89,18 @@ def summarize(output_folder: Path, input_folder: Path | None = None) -> dict:
         placed = [r for r in contact_results if r.get("mode") is not None]
         n_hall = sum(1 for r in placed if r["mode"] == "hall")
         n_ring = sum(1 for r in placed if r["mode"] == "ring")
+        n_jj = sum(1 for r in placed if r["mode"] == "jj")
         summary["flakes_considered_for_contacts"] = len(contact_results)
         summary["flakes_with_contacts"] = len(placed)
         summary["flakes_with_hall"] = n_hall
         summary["flakes_with_ring"] = n_ring
+        summary["flakes_with_jj"] = n_jj
     else:
         summary["flakes_considered_for_contacts"] = None
         summary["flakes_with_contacts"] = None
         summary["flakes_with_hall"] = None
         summary["flakes_with_ring"] = None
+        summary["flakes_with_jj"] = None
 
     # --- Timing (all_code.py now writes this itself -- see _finish_timing --
     # no more need for the caller to time the run externally and pass

@@ -350,16 +350,19 @@ image at the dataset's own magnification when you have one.
 
 ![Contact placement tab: the contacts form beside the device preview](docs/images/gui_contact_placement.png)
 
-Beside the contacts form is the **device preview**: the Hall bar or Ring the
-pipeline would place, using the values in the form (saved or not). It is
-redrawn a moment after every change, so you can see what each Hall bar and
-Ring setting does. The flake is a test rectangle you size and rotate (**⟲ 15°** /
+Beside the contacts form is the **device preview**: the Hall bar, Ring or JJ
+device (**Device** drop-down) the pipeline would place, using the values in
+the form (saved or not). It is redrawn a moment after every change, so you
+can see what each Hall bar, Ring and JJ setting does. The flake is a test rectangle you size and rotate (**⟲ 15°** /
 **⟳ 15°** turn it counter-clockwise / clockwise in 15° steps, as do the
 Rotation box's arrows; any angle can be typed), or a real flake from a run (**Flakes from a run…** reads
 `<output>/cif_export_results/flakes/<image>.json`). The device is placed
-alone on an empty chip, using the same `place_hall` / `place_ring` code as
-the pipeline. Layers use CleWin's colours and can be hidden one by one;
-**Device** zooms to the flake and its contacts, **Pads** to the bond pads.
+alone on an empty chip, using the same `place_hall` / `place_ring` /
+`place_jj` code as the pipeline. Layers use CleWin's colours and can be
+hidden one by one; **Device** zooms to the flake and its contacts, **Pads**
+to the bond pads. For a JJ device the inner and outer rectangles the rules
+refer to are drawn as dashed outlines (not exported), and the status line
+says which design was used and how far the flake is turned from its zero.
 
 If the device doesn't fit, the preview says why and names the settings
 involved. It also warns when the flake is below the Hall size gate
@@ -578,7 +581,7 @@ search are separate settings:
 
 | Field | Options (default first) | Meaning |
 |---|---|---|
-| `strategy` | `"greedy"`, `"search"` | `greedy`: one pass in score order (all Hall attempts, then Ring). `search`: depth-first branch-and-bound over every flake's Hall/Ring options. |
+| `strategy` | `"greedy"`, `"search"` | `greedy`: one pass in score order (all Hall attempts, then Ring). `search`: depth-first branch-and-bound over every flake's Hall/Ring options. JJ devices (if on) are placed before either, greedily. |
 | `objective` | `"count"`, `"score"`, `"weighted"` | What is maximised: number of contacted flakes; sum of their scores; or `count_weight + score_weight·score − distance penalty` per flake. |
 | `flake_order` | `"score"`, `"loaded"` | Heuristic: order flakes are decided in (highest score first, or file order). |
 | `option_order` | `"distance"`, `"score"`, `"weighted"` | Heuristic: order a flake's options are tried in (farthest pad distance first, by score, or by weighted value). |
@@ -600,6 +603,8 @@ completion" tells you whether more steps could still help.
 - **`num_halls_to_try`** / **`num_rings_to_try`** — with `"search"`: the most
   Hall / Ring placements allowed (`0` turns that mode off); with `"greedy"`:
   the number of placement attempts per mode.
+- **`num_jjs_to_try`** (default `0` = off) — Josephson-junction devices, see
+  [JJ devices](#jj-devices-the-jj-block) below.
 - **`min_flake_score`** — flakes below this `flake_detection` score are never
   considered (this includes flakes you rescued by hand in the review UI —
   they keep their original score).
@@ -619,6 +624,58 @@ completion" tells you whether more steps could still help.
 
 External arms are always one straight piece from the inner contact to its
 pad; a layout that can't be connected with straight arms isn't used.
+
+#### JJ devices (the `"jj"` block)
+
+A Josephson-junction device, built from the JJ design rules and photos in
+`JJ0001\JJ contact design` on the group share (`contact_placement/jj.py`).
+Each device has:
+
+- a current contact and a voltage contact on the flake;
+- the JJ (`jj_length` × `jj_width`, 4.5 × 0.5 µm), lying only on the flake,
+  then a narrow neck, a wide neck, a funnel and a T-junction;
+- 4 pads (`pad_size` 200 µm, `pad_spacing` 200 µm apart) in a 2 × 2 block,
+  centred on the flake in a `device_area` square (600 µm);
+- traces joining each part to its pad, overlapping the pad's inner corner in
+  a 15 µm triangle (`pad_corner_overlap`).
+
+Every shape goes on the external layer (L040); there is no cut mask. Every
+rule value is a field of the `jj` block, and its help text quotes the rule.
+
+Two rectangles position everything. The **inner rectangle** is the largest
+rectangle inside the flake (Hall's flake box); the contacts overlap it and
+the JJ keeps `min_jj_side_distance` (0.5 µm) from its sides. The **outer
+rectangle** is the smallest rectangle enclosing the flake; its edge crosses
+the middle of the narrow neck, which fixes where the JJ ends.
+
+| Field | Options (default first) | Meaning |
+|---|---|---|
+| `direction` | `"left_to_right"`, `"right_to_left"`, `"down_to_up"`, `"up_to_down"` | The JJ direction, one per chip. `left_to_right`: the JJ lead leaves the flake to the right, as in the design photos. The other directions turn the whole device by 90° / 180° / 270°. |
+| `design` | `"auto"`, `"1"`, `"2"` | `auto` decides per flake. Design 1 when the inner rectangle's long side is within 45° of perpendicular to the JJ direction, otherwise Design 2. `"1"` / `"2"` force one design for every flake. |
+
+- **Design 1** (long side across the JJ direction). The current and voltage
+  contacts are strips across the flake that keep their direction at any
+  angle. The current contact overlaps the lowest 2 µm; the voltage contact
+  sits 2 µm above it; the JJ is as high as the rules allow.
+- **Design 2** (long side along the JJ direction). The contacts turn with
+  the flake: the current contact across its far end, the voltage contact
+  2 µm further in. The JJ stays along the JJ direction, at the JJ end.
+- **Rotation.** Positive (counter-clockwise) rotation puts the JJ highest.
+  For negative rotation the device is mirrored, so the current contact is
+  highest. The current trace goes to the upper no-JJ-side pad (the lower one
+  when mirrored) and the voltage trace to the other no-JJ-side pad. The
+  T-junction's two exits go to the two pads on the JJ side.
+- **Spacing.** Device areas keep `min_device_spacing` (100 µm) apart, and
+  Hall / Ring geometry placed later stays that far outside them. All of a
+  device area must be on the chip (inside `chip_border_margin_um`).
+- **Order.** JJ is tried first: `num_jjs_to_try` attempts in score order,
+  where failed attempts count. Hall and Ring then work on the flakes left
+  over, with either `search.strategy`; the JJ pass itself is always greedy.
+  For a JJ-only chip, set `num_halls_to_try` and `num_rings_to_try` to `0`.
+
+When a flake can't take a JJ device, the GUI's device preview says which
+rule failed. Try it on the test rectangle: rotate it with ⟲ / ⟳ 15° to see
+the design switch and the mirroring.
 
 ## Running the full pipeline
 
@@ -835,8 +892,9 @@ python -m contact_placement.ui      # interactive parameter form + preview befor
 ```
 
 Writes `contact_placement_results/contacts.cif` and `results.json` (one
-entry per candidate flake: `mode` = `hall` / `ring` / `null` for no
-contacts, plus the Ring exit side, pad-distance level, and objective value),
+entry per candidate flake: `mode` = `jj` / `hall` / `ring` / `null` for no
+contacts, plus the Ring exit side, pad-distance level, objective value, and
+for a JJ device its design and angle),
 and splices the contacts into the working template. Re-running on the same
 folder splices a second copy on top — re-run on a fresh `grid_preperation`
 output, or use `all_code.py --from-stage contacts`, which restores the
@@ -896,8 +954,8 @@ grid_preperation/                image -> CIF polygons -> placed in master templ
   BaseGrid.cif  (gitignored -- supply your own, see Setup)
   crosshair_template.png
   data/channels_cache/           (gitignored -- disk cache, rebuilt on demand)
-contact_placement/              placed flakes -> Hall/Ring contacts, cut masks, bond pads
-  run.py  config.py  layout.py  search.py  hall.py  ring.py  contacts.py  geometry.py  cif_export.py  ui.py  config/*.json
+contact_placement/              placed flakes -> Hall/Ring/JJ contacts, cut masks, bond pads
+  run.py  config.py  layout.py  search.py  hall.py  ring.py  jj.py  contacts.py  geometry.py  cif_export.py  ui.py  config/*.json
 channels_model/                  color-cluster "which channels are real content" model
   train.py  model.py  dataset.py  matlab_clustering.py  export.py  config.py
   outputs/  (gitignored -- download from Drive, see Setup)

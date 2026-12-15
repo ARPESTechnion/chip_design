@@ -166,21 +166,18 @@ def write_placement_cif(results: list[PlacementResult], config: ContactPlacement
     """One standalone CIF covering every successfully placed flake in
     `results` (mode=None entries -- dropped flakes -- are skipped), on the
     3 fixed layers from config.layer_cut/layer_internal/layer_external."""
+    from .layout import placement_shapes   # deferred: layout imports this module
     layers: dict[int, list[list[Point]]] = {
         config.layer_cut: [], config.layer_internal: [], config.layer_external: [],
     }
     for r in results:
         if r.mode is None:
             continue
-        layers[config.layer_cut] += _polygon_vertex_lists(r.result.cut_mask)
-        for contact in r.result.internal_contacts:
-            layers[config.layer_internal] += _polygon_vertex_lists(contact)
-        for placed in r.result.external:
-            layers[config.layer_external] += _polygon_vertex_lists(placed.pad)
-            layers[config.layer_external] += _polygon_vertex_lists(placed.arm)
-        if r.mode == 'ring':
-            for arrow in r.result.arrows:
-                layers[config.layer_external] += _polygon_vertex_lists(arrow)
+        shapes = placement_shapes(r.mode, r.result)   # JJ: everything on the external layer
+        for role, layer in (('cut', config.layer_cut), ('internal', config.layer_internal),
+                            ('external', config.layer_external)):
+            for geom in shapes[role]:
+                layers[layer] += _polygon_vertex_lists(geom)
 
     layer_colors = {
         config.layer_cut: (0, 0, 255),

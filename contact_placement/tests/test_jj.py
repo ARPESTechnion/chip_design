@@ -1,0 +1,249 @@
+"""
+Tests for the Josephson-junction (JJ) device (contact_placement/jj.py):
+the rules' dimensions on the drawn layouts, design choice, rotations and
+mirroring, JJ directions, failure reasons, and the pipeline (JJ tried first,
+spacing, CIF layer).
+
+    venv\\Scripts\\python.exe -m unittest discover -s contact_placement/tests -p "test_jj.py" -v
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import math
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from dataclasses import replace
+from pathlib import Path
+
+from shapely.geometry import GeometryCollection, Polygon, box
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+
+from contact_placement.cif_export import write_placement_cif  # noqa: E402
+from contact_placement.config import ContactPlacementConfig, JJConfig  # noqa: E402
+from contact_placement.diagnostics import collect_failures  # noqa: E402
+from contact_placement.jj import design_and_angle, place_jj  # noqa: E402
+from contact_placement.layout import FlakeCandidate, place_candidates  # noqa: E402
+
+EMPTY = GeometryCollection()
+
+
+def rect(length: float, width: float, angle_deg: float = 0.0, cx: float = 0.0, cy: float = 0.0):
+    """length along x before turning counter-clockwise by angle_deg."""
+    a = math.radians(angle_deg)
+    c, s = math.cos(a), math.sin(a)
+    return [(cx + x * c - y * s, cy + x * s + y * c)
+            for x, y in ((-length / 2, -width / 2), (length / 2, -width / 2), (length / 2, width / 2), (-length / 2, width / 2))]
+
+
+def bounds(g):
+    return tuple(round(v, 2) for v in g.bounds)
+
+
+class TestDesignChoice(unittest.TestCase):
+    def test_auto_picks_nearer_zero(self):
+        self.assertEqual(design_and_angle(90.0, 'auto'), (1, 0.0))     # long side across the JJ direction
+        self.assertEqual(design_and_angle(0.0, 'auto'), (2, 0.0))      # along it
+        self.assertEqual(design_and_angle(120.0, 'auto'), (1, 30.0))
+        self.assertEqual(design_and_angle(60.0, 'auto'), (1, -30.0))
+        self.assertEqual(design_and_angle(-35.0, 'auto'), (2, -35.0))
+        self.assertEqual(design_and_angle(45.0, 'auto')[0], 1)          # tie -> Design 1
+
+    def test_forced_design(self):
+        self.assertEqual(design_and_angle(0.0, '1'), (1, -90.0))
+        self.assertEqual(design_and_angle(90.0, '2'), (2, -90.0))
+
+
+class TestDesign1(unittest.TestCase):
+    """The Design 1 drawing: a 6 x 10 um inner rectangle, long side along y."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cfg = JJConfig()
+        cls.res = place_jj(rect(10, 6, 90), cls.cfg, EMPTY)
+
+    def test_placed_as_design_1(self):
+        self.assertIsNotNone(self.res)
+        self.assertEqual((self.res.design, round(self.res.angle_deg, 6)), (1, 0.0))
+
+    def test_contacts_follow_the_rules(self):
+        inner = self.res.inner_rect.bounds
+        current = self.res.shapes['current'][0].bounds
+        voltage = self.res.shapes['voltage'][0].bounds
+        self.assertAlmostEqual(current[3] - current[1], 5.0)                 # current width
+        self.assertAlmostEqual(current[3] - inner[1], 2.0)                   # overlap
+        self.assertAlmostEqual(inner[0] - current[0], 10.0)                  # out, no-JJ side
+        self.assertAlmostEqual(current[2] - inner[2], 2.0)                   # out, JJ side
+        self.assertAlmostEqual(voltage[3] - voltage[1], 2.0)                 # voltage width
+        self.assertAlmostEqual(voltage[1] - current[3], 2.0)                 # voltage to current
+        self.assertAlmostEqual(inner[0] - voltage[0], 2.0)
+        self.assertAlmostEqual(voltage[2] - inner[2], 4.0)
+
+    def test_jj(self):
+        jj, inner, outer = self.res.jj.bounds, self.res.inner_rect.bounds, self.res.outer_rect.bounds
+        self.assertAlmostEqual(jj[2] - jj[0], 4.5)
+        self.assertAlmostEqual(jj[3] - jj[1], 0.5)
+        self.assertAlmostEqual(inner[3] - jj[3], 0.5, places=1)              # as high as the rule allows
+        self.assertAlmostEqual(outer[2] - jj[2], 0.5)                        # narrow neck's middle on the outer edge
+        self.assertGreaterEqual(self.res.jj.distance(self.res.shapes['voltage'][0]), 1.0 - 1e-9)
+
+    def test_voltage_trace_corner(self):
+        current = self.res.shapes['current'][0].bounds
+        vtrace = self.res.shapes['voltage'][2].bounds
+        self.assertAlmostEqual(vtrace[0], current[2] + 4.0)                  # (4, -2) from the current's corner
+        self.assertAlmostEqual(vtrace[3], current[3] - 2.0)
+        self.assertAlmostEqual(vtrace[2] - vtrace[0], 3.0)
+        self.assertAlmostEqual(vtrace[3] - vtrace[1], 15.0)
+
+    def test_pads(self):
+        self.assertEqual(len(self.res.pads), 4)
+        cx, cy = self.res.inner_rect.centroid.coords[0]
+        got = sorted(bounds(p) for p in self.res.pads)
+        want = sorted(bounds(box(cx + sx * 100 - (200 if sx < 0 else 0), cy + sy * 100 - (200 if sy < 0 else 0),
+                                 cx + sx * 100 + (0 if sx < 0 else 200), cy + sy * 100 + (0 if sy < 0 else 200)))
+                      for sx in (-1, 1) for sy in (-1, 1))
+        self.assertEqual(got, want)
+        area = self.res.device_area.bounds
+        self.assertAlmostEqual(area[2] - area[0], 600.0)
+        for g in self.res.metal:
+            self.assertTrue(self.res.device_area.buffer(1e-6).contains(g))
+
+    def test_current_goes_to_upper_left_pad(self):
+        cx, cy = self.res.inner_rect.centroid.coords[0]
+        upper_left = [p for p in self.res.pads if p.centroid.x < cx and p.centroid.y > cy][0]
+        self.assertTrue(any(upper_left.equals(g) for g in self.res.shapes['current']))
+
+
+class TestDesign2(unittest.TestCase):
+    def test_drawing(self):
+        res = place_jj(rect(12.5, 5), JJConfig(), EMPTY)
+        self.assertIsNotNone(res)
+        self.assertEqual(res.design, 2)
+        inner = res.inner_rect.bounds
+        current = res.shapes['current'][0].bounds
+        voltage = res.shapes['voltage'][0].bounds
+        self.assertAlmostEqual(current[2] - current[0], 5.0)
+        self.assertAlmostEqual(current[2] - inner[0], 2.0)                   # overlap
+        self.assertAlmostEqual(current[3] - inner[3], 2.0)                   # 2 out on both sides
+        self.assertAlmostEqual(inner[1] - current[1], 2.0)
+        self.assertAlmostEqual(voltage[0] - current[2], 2.0)
+        self.assertAlmostEqual(voltage[3] - inner[3], 2.0)                   # no-trace side
+        self.assertAlmostEqual(inner[1] - voltage[1], 5.0)                   # trace side
+        vtrace = res.shapes['voltage'][2].bounds
+        self.assertAlmostEqual(vtrace[0], voltage[2] + 2.0)                  # (2, -4) from the voltage's corner
+        self.assertAlmostEqual(vtrace[3], voltage[1] - 4.0)
+
+    def test_too_short_says_why(self):
+        with collect_failures() as why:
+            self.assertIsNone(place_jj(rect(10, 6), JJConfig(), EMPTY))
+        self.assertTrue(any('min_jj_voltage_distance' in w for w in why), why)
+
+
+class TestRotationsAndDirections(unittest.TestCase):
+    def test_positive_jj_highest_negative_current_highest(self):
+        for verts, design in ((rect(10, 6, 120), 1), (rect(12.5, 5, 35), 2)):
+            res = place_jj(verts, JJConfig(), EMPTY)
+            self.assertEqual((res.design, res.angle_deg > 0), (design, True))
+            self.assertGreater(res.jj.bounds[3], res.shapes['current'][0].bounds[3])
+        for verts, design in ((rect(10, 6, 60), 1), (rect(12.5, 5, -35), 2)):
+            res = place_jj(verts, JJConfig(), EMPTY)
+            self.assertEqual((res.design, res.angle_deg < 0), (design, True))
+            self.assertGreater(res.shapes['current'][0].bounds[3], res.jj.bounds[3])
+
+    def test_design_1_contacts_keep_direction(self):
+        res = place_jj(rect(10, 6, 120), JJConfig(), EMPTY)
+        c = res.shapes['current'][0]
+        self.assertAlmostEqual(c.area, (c.bounds[2] - c.bounds[0]) * (c.bounds[3] - c.bounds[1]))   # axis-aligned
+
+    def test_design_2_contacts_turn_jj_does_not(self):
+        res = place_jj(rect(12.5, 5, 35), JJConfig(), EMPTY)
+        c = res.shapes['current'][0]
+        self.assertLess(c.area, (c.bounds[2] - c.bounds[0]) * (c.bounds[3] - c.bounds[1]) - 1)
+        self.assertAlmostEqual(res.jj.bounds[3] - res.jj.bounds[1], 0.5)                          # JJ still along x
+
+    def test_directions_turn_the_device(self):
+        verts = rect(10, 6, 90)
+        lead_side = {}
+        for d in ('left_to_right', 'right_to_left', 'down_to_up', 'up_to_down'):
+            cfg = JJConfig(direction=d, design='1')
+            res = place_jj(verts if d in ('left_to_right', 'right_to_left') else rect(10, 6, 0), cfg, EMPTY)
+            self.assertIsNotNone(res, d)
+            self.assertEqual(res.design, 1)
+            lead = max(res.shapes['jj'], key=lambda g: g.bounds[2] - g.bounds[0] + g.bounds[3] - g.bounds[1])
+            dx, dy = lead.centroid.x - res.jj.centroid.x, lead.centroid.y - res.jj.centroid.y
+            lead_side[d] = ('right' if dx > 0 else 'left') if abs(dx) > abs(dy) else ('up' if dy > 0 else 'down')
+        self.assertEqual(lead_side, {'left_to_right': 'right', 'right_to_left': 'left',
+                                     'down_to_up': 'up', 'up_to_down': 'down'})
+
+    def test_bad_direction_rejected_on_load(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'c.json'
+            p.write_text(json.dumps({'jj': {'direction': 'sideways'}}))
+            with self.assertRaises(ValueError):
+                ContactPlacementConfig.load(p)
+
+
+class TestChecks(unittest.TestCase):
+    def test_obstacle_and_bounds(self):
+        verts = rect(10, 6, 90)
+        self.assertIsNone(place_jj(verts, JJConfig(), box(-150, 150, -50, 250)))   # on the upper-left pad
+        self.assertIsNone(place_jj(verts, JJConfig(), EMPTY, chip_bounds=(-250, -250, 250, 250)))
+        self.assertIsNotNone(place_jj(verts, JJConfig(), EMPTY, chip_bounds=(-301, -301, 301, 301)))   # inner centre is on a 0.1 um grid
+
+    def test_device_spacing(self):
+        verts = rect(10, 6, 90)
+        near = box(300 + 50, -300, 900, 300)             # 50 um from this device's area
+        far = box(300 + 101, -300, 1000, 300)
+        self.assertIsNone(place_jj(verts, JJConfig(), EMPTY, other_devices=near))
+        self.assertIsNotNone(place_jj(verts, JJConfig(), EMPTY, other_devices=far))
+
+
+class TestPipeline(unittest.TestCase):
+    def _cands(self):
+        return [FlakeCandidate('A', 0, rect(10, 6, 90, 0, 0), 0.9),
+                FlakeCandidate('B', 0, rect(10, 6, 90, 650, 0), 0.8),     # device areas 50 um apart
+                FlakeCandidate('C', 0, rect(10, 6, 90, 0, 900), 0.7)]
+
+    def test_off_by_default(self):
+        cfg = replace(ContactPlacementConfig(), num_halls_to_try=0, num_rings_to_try=0)
+        self.assertEqual(ContactPlacementConfig().num_jjs_to_try, 0)
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(all(r.mode is None for r in place_candidates(cfg, self._cands(), None)))
+
+    def test_jj_first_spacing_and_cif(self):
+        cfg = replace(ContactPlacementConfig(), num_jjs_to_try=10, num_halls_to_try=0, num_rings_to_try=0)
+        with redirect_stdout(io.StringIO()):
+            res = place_candidates(cfg, self._cands(), None)
+        self.assertEqual([r.mode for r in res], ['jj', None, 'jj'])       # B too close to A
+        a, c = res[0].result.device_area, res[2].result.device_area
+        self.assertGreaterEqual(a.distance(c), 100 - 1e-9)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'contacts.cif'
+            write_placement_cif(res, cfg, path)
+            text = path.read_text()
+        self.assertIn(f'L{cfg.layer_external:03d}', text)
+        self.assertNotIn(f'L{cfg.layer_cut:03d};\nP', text)
+
+    def test_hall_ring_avoid_jj(self):
+        cfg = replace(ContactPlacementConfig(), num_jjs_to_try=1, num_halls_to_try=5, num_rings_to_try=0)
+        cands = [FlakeCandidate('A', 0, rect(10, 6, 90, 0, 0), 0.9),
+                 FlakeCandidate('B', 0, rect(20, 8, 0, 360, 0), 0.8)]     # a Hall bar would reach into A's area
+        for strategy in ('greedy', 'search'):
+            c = replace(cfg, search=replace(cfg.search, strategy=strategy))
+            with redirect_stdout(io.StringIO()):
+                res = place_candidates(c, cands, None)
+            self.assertEqual(res[0].mode, 'jj', strategy)
+            if res[1].mode == 'hall':
+                claimed = res[0].result.device_area.buffer(100, join_style=2)
+                from contact_placement.layout import placement_shapes
+                for g in (g for s in placement_shapes('hall', res[1].result).values() for g in s):
+                    self.assertFalse(g.intersection(claimed).area > 1e-6, strategy)
+
+
+if __name__ == '__main__':
+    unittest.main()

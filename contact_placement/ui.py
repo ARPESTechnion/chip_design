@@ -36,7 +36,7 @@ from shapely.geometry.base import BaseGeometry
 
 from .cif_export import find_working_template, place_in_cif, write_placement_cif
 from .config import ContactPlacementConfig
-from .layout import PlacementResult, place_all
+from .layout import PlacementResult, place_all, placement_shapes
 
 _LAYER_COLORS = {'cut': '#3050ff', 'internal': '#ff3020', 'external': '#20c030'}
 
@@ -149,8 +149,9 @@ class ContactPlacementUI:
         placed = [r for r in self.results if r.mode is not None]
         num_hall = sum(1 for r in placed if r.mode == 'hall')
         num_ring = sum(1 for r in placed if r.mode == 'ring')
+        num_jj = sum(1 for r in placed if r.mode == 'jj')
         self.status.config(text=f"{len(placed)}/{len(self.results)} flakes placed "
-                                 f"({num_hall} hall, {num_ring} ring)")
+                                 f"({num_jj} JJ, {num_hall} hall, {num_ring} ring)")
         self.export_btn.config(state='normal' if placed else 'disabled')
         self._render(placed)
 
@@ -160,11 +161,7 @@ class ContactPlacementUI:
             return
         all_geoms: list[BaseGeometry] = []
         for r in placed:
-            all_geoms.append(r.result.cut_mask)
-            all_geoms += r.result.internal_contacts
-            all_geoms += [p.pad for p in r.result.external] + [p.arm for p in r.result.external]
-            if r.mode == 'ring':
-                all_geoms += r.result.arrows
+            all_geoms += [g for shapes in placement_shapes(r.mode, r.result).values() for g in shapes]
 
         xs: list[float] = []
         ys: list[float] = []
@@ -202,15 +199,9 @@ class ContactPlacementUI:
                     self.canvas.create_polygon(hole_pts, fill=self.canvas['bg'], outline='black')
 
         for r in placed:
-            draw(r.result.cut_mask, _LAYER_COLORS['cut'])
-            for c in r.result.internal_contacts:
-                draw(c, _LAYER_COLORS['internal'])
-            for p in r.result.external:
-                draw(p.pad, _LAYER_COLORS['external'])
-                draw(p.arm, _LAYER_COLORS['external'])
-            if r.mode == 'ring':
-                for a in r.result.arrows:
-                    draw(a, _LAYER_COLORS['external'])
+            for role, shapes in placement_shapes(r.mode, r.result).items():
+                for g in shapes:
+                    draw(g, _LAYER_COLORS[role])
 
     def export(self) -> None:
         if self.config is None or not self.results:

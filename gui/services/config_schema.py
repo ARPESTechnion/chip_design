@@ -8,7 +8,7 @@ choices, widget, advanced, read-only).
     docstring); a docstring written once after a group of fields applies to
     every field of that group;
   - section = the "# ---- Title ---- #" banner above a field, or the nested
-    dataclass's name (Hall / Ring / Placement search).
+    dataclass's name (Hall / Ring / JJ / Placement search).
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ STAGES = {
     'contacts': ('contact_placement.config', 'ContactPlacementConfig', 'Contacts'),
 }
 
-NESTED_SECTION = {'hall': 'Hall bar', 'ring': 'Ring', 'search': 'Placement search'}
+NESTED_SECTION = {'hall': 'Hall bar', 'ring': 'Ring', 'jj': 'Josephson junction (JJ)', 'search': 'Placement search'}
 """Nested dataclass fields shown as their own section (not as range widgets)."""
 
 RANGE_CLASSES = {'RGBRange', 'HSVRange'}

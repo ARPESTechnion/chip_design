@@ -56,7 +56,7 @@ def summary_html(out: OutputFolder) -> str:
                       f"images calibrated, {_fmt(s.get('images_placed'))} placed in the template, "
                       f"{_fmt(s.get('flakes_exported_to_grid_prep'))} flakes exported"),
         ('Contacts', f"{_fmt(s.get('flakes_with_contacts'))} / {_fmt(s.get('flakes_considered_for_contacts'))} "
-                     f"flakes placed ({_fmt(s.get('flakes_with_hall'))} Hall, "
+                     f"flakes placed ({_fmt(s.get('flakes_with_jj', 0))} JJ, {_fmt(s.get('flakes_with_hall'))} Hall, "
                      f"{_fmt(s.get('flakes_with_ring'))} Ring)"),
     ]
     times = [f"{lbl} {t[k]:.0f}s" for k, lbl in (('flake_detection_seconds', 'detection'),

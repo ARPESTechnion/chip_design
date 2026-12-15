@@ -127,7 +127,8 @@ def _grow(b, m):
 
 
 class _Searcher:
-    def __init__(self, config: ContactPlacementConfig, candidates, chip_bounds: ChipBounds | None):
+    def __init__(self, config: ContactPlacementConfig, candidates, chip_bounds: ChipBounds | None,
+                 obstacles: BaseGeometry | None = None):
         self.cfg = config
         self.s = config.search
         self.chip_bounds = chip_bounds
@@ -158,7 +159,10 @@ class _Searcher:
             _progress('image', stage='contacts_options', i=i + 1, n=len(candidates),
                       image=f"{c.image}#{c.flake_index}", status='ok', detail='trying options alone')
             cx, cy = body.centroid.x, body.centroid.y
-            near = [bodies[j] for j in tree.query(box(cx - half, cy - half, cx + half, cy + half)) if j != i]
+            window = box(cx - half, cy - half, cx + half, cy + half)
+            near = [bodies[j] for j in tree.query(window) if j != i]
+            if obstacles is not None and not obstacles.is_empty and obstacles.intersects(window):
+                near.append(obstacles.intersection(window))   # e.g. JJ devices placed before the search
             local = unary_union(near) if near else ShapelyPolygon()
             f = _Flake(i, c, local, [], {}, {}, (cx - half, cy - half, cx + half, cy + half))
             self._precompute_alone(f, (cx, cy))
@@ -436,16 +440,19 @@ class _Searcher:
         return best['layout'], best['value'], not state['exhausted']
 
 
-def place_all_search(config: ContactPlacementConfig, candidates, chip_bounds: ChipBounds | None):
+def place_all_search(config: ContactPlacementConfig, candidates, chip_bounds: ChipBounds | None,
+                     obstacles: BaseGeometry | None = None):
     """Search-based replacement for layout.place_all's greedy loop. Returns
-    one layout.PlacementResult per candidate (mode None = no contacts)."""
+    one layout.PlacementResult per candidate (mode None = no contacts).
+    obstacles: geometry placed before the search (the JJ devices, see
+    layout.place_candidates), avoided like another flake's outline."""
     from .contacts import distance_level
     from .layout import PlacementResult, _committed_geometry, _place_greedy
 
-    searcher = _Searcher(config, candidates, chip_bounds)
+    searcher = _Searcher(config, candidates, chip_bounds, obstacles)
 
     # The greedy layout is the search's starting point (see module docstring).
-    greedy = _place_greedy(config, candidates, chip_bounds)
+    greedy = _place_greedy(config, candidates, chip_bounds, obstacles)
     seeds: dict[int, _Placement] = {}
     for f, g in zip(searcher.flakes, greedy):
         if g.mode is None:

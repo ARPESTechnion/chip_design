@@ -1,6 +1,6 @@
 """
-Hall / Ring device preview: runs the pipeline's own place_hall / place_ring
-on ONE flake (a test rectangle or a real flake from a run), alone on an
+Hall / Ring / JJ device preview: runs the pipeline's own place_hall /
+place_ring / place_jj on ONE flake (a test rectangle or a real flake from a run), alone on an
 empty chip, and returns the geometry by CIF layer -- exactly what the
 pipeline would place for that flake with these settings. When nothing can
 be placed, the reasons come from contact_placement.diagnostics.
@@ -24,6 +24,8 @@ from contact_placement.config import ContactPlacementConfig
 from contact_placement.diagnostics import collect_failures
 from contact_placement.geometry import largest_inscribed_rectangle
 from contact_placement.hall import place_hall
+from contact_placement.jj import place_jj
+from contact_placement.layout import placement_shapes
 from contact_placement.ring import place_ring
 
 Point = tuple[float, float]
@@ -34,7 +36,9 @@ LAYERS = {
     'cut': ('L041 cut mask', '#2f5bff'),
     'internal': ('L042 internal contacts', '#e53935'),
     'external': ('L040 pads, arms, arrows', '#2eaa3c'),
+    'guide': ('Inner / outer rectangle', '#8e24aa'),   # JJ: outlines only, not exported
 }
+MODES = {'hall': 'Hall bar', 'ring': 'Ring', 'jj': 'JJ device'}
 
 
 def rectangle_flake(length_um: float, width_um: float, angle_deg: float = 0.0) -> list[Point]:
@@ -65,10 +69,11 @@ def flakes_from_file(path: Path) -> list[RunFlake]:
 
 @dataclass
 class Preview:
-    mode: str                                   # 'hall' | 'ring'
+    mode: str                                   # 'hall' | 'ring' | 'jj'
     flake: BaseGeometry
     ok: bool
     layers: dict[str, list[BaseGeometry]] = field(default_factory=dict)
+    focus: list[BaseGeometry] = field(default_factory=list)   # what the "Device" zoom fits
     reasons: list[str] = field(default_factory=list)   # why it failed, most frequent first
     notes: list[str] = field(default_factory=list)     # facts / warnings shown under the drawing
     seconds: float = 0.0
@@ -115,14 +120,26 @@ def preview(cfg: ContactPlacementConfig, mode: str, verts: list[Point]) -> Previ
             gate_notes, size = _hall_gate(cfg, verts)
             notes += gate_notes
             res = place_hall(verts, cfg.hall, empty) if size is not None else None
+        elif mode == 'jj':
+            if cfg.num_jjs_to_try <= 0:
+                notes.append('JJ is off in this profile (num_jjs_to_try = 0): the pipeline would not try it. Drawn anyway.')
+            res = place_jj(verts, cfg.jj, empty)
         else:
             res = place_ring(verts, cfg.ring, empty)
     out = Preview(mode=mode, flake=flake, ok=res is not None, notes=notes, reasons=_reasons(raw))
     out.layers['flake'] = [flake]
+    out.focus = [flake]
     if res is not None:
-        out.layers['cut'] = [res.cut_mask]
-        out.layers['internal'] = list(res.internal_contacts)
-        out.layers['external'] = [g for p in res.external for g in (p.arm, p.pad)] + list(getattr(res, 'arrows', []))
+        out.layers.update(placement_shapes(mode, res))
+    if res is not None and mode == 'jj':
+        out.layers['guide'] = [res.inner_rect, res.outer_rect]
+        # zoom to the contacts on the flake: current and voltage contacts, voltage trace, the JJ
+        out.focus += [res.shapes['current'][0], *res.shapes['voltage'][:3], res.jj]
+        out.notes.insert(0, f"Design {res.design}, inner rectangle turned {res.angle_deg:+.1f}° from that design's "
+                            f"zero; JJ direction {res.direction.replace('_', ' ')}; 4 pads, "
+                            f"device area {cfg.jj.device_area:g} µm square")
+    elif res is not None:
+        out.focus += [g for k in ('cut', 'internal') for g in out.layers[k]]
         far = max((p.radial_dist or 0.0) for p in res.external) if res.external else 0.0
         kinds = Counter(p.kind for p in res.external)
         out.notes.insert(0, f"{len(res.internal_contacts)} internal contacts; {kinds['current']} current + "

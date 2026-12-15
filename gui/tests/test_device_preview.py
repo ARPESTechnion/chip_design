@@ -97,6 +97,42 @@ class TestPreviewInConfigTab(unittest.TestCase):
             win.deleteLater()
 
 
+class TestJJPreview(unittest.TestCase):
+    def test_service_draws_jj_on_l040_with_guides(self):
+        cfg = ContactPlacementConfig()
+        p = preview(cfg, 'jj', rectangle_flake(14, 6, 90))
+        self.assertTrue(p.ok, p.reasons)
+        self.assertEqual(p.layers['cut'], [])
+        self.assertEqual(p.layers['internal'], [])
+        self.assertEqual(len(p.layers['guide']), 2)                 # inner + outer rectangle
+        self.assertGreaterEqual(len(p.layers['external']), 13)
+        self.assertIn('Design 1', p.notes[0])
+        self.assertTrue(any('num_jjs_to_try = 0' in n for n in p.notes))
+        # the Device zoom fits the contacts on the flake, not the 600 um pads
+        x0, y0, x1, y1 = GeometryCollection(p.focus).bounds
+        self.assertLess(max(x1 - x0, y1 - y0), 100)
+
+    def test_failure_names_the_rule(self):
+        p = preview(ContactPlacementConfig(), 'jj', rectangle_flake(10, 6))
+        self.assertFalse(p.ok)
+        self.assertTrue(any('min_jj_voltage_distance' in r for r in p.reasons), p.reasons)
+
+    def test_widget_mode_and_rotation(self):
+        from gui.device_preview import DevicePreview
+        dp = DevicePreview()
+        self.addCleanup(dp.deleteLater)
+        dp.set_config(ContactPlacementConfig(), first=True)
+        dp.mode_combo.setCurrentIndex(dp.mode_combo.findData('jj'))
+        self.assertTrue(dp.wait_idle())
+        self.assertTrue(dp.result.ok)
+        self.assertIn('JJ device placed', dp.status.text())
+        self.assertIn('Design 2', dp.status.text())                # 14 x 6 along x: along the JJ direction
+        for _ in range(6):                                         # +90 degrees: across it -> Design 1
+            dp.rotate_buttons[0].click()
+        self.assertTrue(dp.wait_idle())
+        self.assertIn('Design 1', dp.status.text())
+
+
 class TestRotateTestRectangle(unittest.TestCase):
     def test_15_degree_steps_wrap_and_redraw(self):
         from gui.device_preview import DevicePreview

@@ -1,5 +1,5 @@
 """
-Device preview: the Hall bar or Ring the pipeline would place on one flake,
+Device preview: the Hall bar, Ring or JJ device the pipeline would place on one flake,
 drawn in CleWin layer colours, redrawn a moment after every change to the
 Contacts form (unsaved values included). Sits beside the Contacts form in
 the Contact placement tab.
@@ -23,11 +23,11 @@ from PySide6.QtWidgets import (
 )
 
 from .image_view import wheel_factor, zoom_at
-from .services.device_preview import LAYERS, Preview, RunFlake, flakes_from_file, preview, rectangle_flake
+from .services.device_preview import LAYERS, MODES, Preview, RunFlake, flakes_from_file, preview, rectangle_flake
 
 DEBOUNCE_MS = 250
 ROTATE_STEP_DEG = 15.0   # the rotate buttons' and the Rotation box's step
-FILL_ALPHA = {'flake': 90, 'cut': 110, 'internal': 170, 'external': 150}
+FILL_ALPHA = {'flake': 90, 'cut': 110, 'internal': 170, 'external': 150, 'guide': 0}
 
 
 def _polygons(geom):
@@ -122,8 +122,8 @@ class DevicePreview(QWidget):
 
         row1 = QHBoxLayout()
         self.mode_combo = QComboBox()
-        self.mode_combo.addItem('Hall bar', 'hall')
-        self.mode_combo.addItem('Ring', 'ring')
+        for key, label in MODES.items():
+            self.mode_combo.addItem(label, key)
         row1.addWidget(QLabel('Device'))
         row1.addWidget(self.mode_combo)
         row1.addSpacing(12)
@@ -297,7 +297,7 @@ class DevicePreview(QWidget):
             return
         self.result = res
         self._draw()
-        name = 'Hall bar' if res.mode == 'hall' else 'Ring'
+        name = MODES.get(res.mode, res.mode)
         esc = lambda t: t.replace('&', '&amp;').replace('<', '&lt;')  # noqa: E731
         if res.ok:
             head = f"<span style='color:#2e7d32'><b>{name} placed</b></span> ({res.seconds:.2f}s)"
@@ -324,6 +324,8 @@ class DevicePreview(QWidget):
             fill = QColor(color)
             fill.setAlpha(FILL_ALPHA[key])
             pen = QPen(QColor(color), 0)
+            if key == 'guide':
+                pen.setStyle(Qt.PenStyle.DashLine)
             for g in res.layers.get(key, []):
                 item = scene.addPath(geom_path(g), pen, QBrush(fill))
                 item.setToolTip(label)
@@ -335,8 +337,10 @@ class DevicePreview(QWidget):
         res = self.result
         if res is None:
             return None
-        keys = ('flake', 'cut', 'internal') if which == 'device' else tuple(LAYERS)
-        geoms = [g for k in keys for g in res.layers.get(k, []) if not g.is_empty]
+        if which == 'device':
+            geoms = [g for g in res.focus if g is not None and not g.is_empty]
+        else:
+            geoms = [g for k in LAYERS for g in res.layers.get(k, []) if not g.is_empty]
         if not geoms:
             return None
         xs0, ys0, xs1, ys1 = zip(*(g.bounds for g in geoms))
