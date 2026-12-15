@@ -632,7 +632,7 @@ A Josephson-junction device, built from the JJ design rules and photos in
 Each device has:
 
 - a current contact and a voltage contact on the flake;
-- the JJ (`jj_length` × `jj_width`, 4.5 × 0.5 µm), lying only on the flake,
+- the JJ (`jj_width` 0.5 µm wide, 4.5 µm up to `jj_length_max` long), lying only on the flake,
   then a narrow neck, a wide neck, a funnel and a T-junction;
 - 4 pads (`pad_size` 200 µm, `pad_spacing` 200 µm apart) in a 2 × 2 block,
   centred on the flake in a `device_area` square (600 µm);
@@ -668,13 +668,19 @@ the middle of the narrow neck, which fixes where the JJ ends.
 - **No overlaps.** Shapes only touch, never overlap (the CAD would write an
   overlap as a double layer): connectors and traces are cut back to the edge
   of the contact, voltage trace or pad they join.
-- **Growth.** The contact values are for the drawings' flake size (inner
-  rectangle's short side `d1_reference_short_side` 6 µm / `d2_reference_short_side`
-  5 µm). On a larger flake all contact widths, lengths, gaps and corner
-  offsets grow together by short side / reference, keeping their
+- **Growth along the flake.** The contact values are for the drawings'
+  flake size (inner rectangle's long side `d1_reference_long_side` 10 µm /
+  `d2_reference_long_side` 12.5 µm). On a longer flake the sizes along its
+  length (`current_width`, `current_overlap`, `min_voltage_current_distance`,
+  `voltage_width`) grow by long side / reference, keeping the drawing's
   proportions, limited to `contact_growth_min` .. `contact_growth_max`
-  (default 1 .. 3, e.g. `current_width` 5 → at most 15 µm). The JJ, its lead,
-  the T-junction and the pads keep their set sizes.
+  (default 1 .. 3, e.g. `current_width` 5 → at most 15 µm).
+- **Across the flake** the current and voltage contacts simply span the flake
+  plus the rules' overhangs, whatever its width; this doesn't affect the JJ.
+- **The JJ** is as long as fits (on the flake, clear of the voltage contact
+  and the inner rectangle's sides), from `jj_length` 4.5 µm up to
+  `jj_length_max` (10 µm). The voltage trace and its offsets, the lead and
+  the pads keep their set sizes.
 - **Spacing.** Device areas keep `min_device_spacing` (100 µm) apart, and
   Hall / Ring geometry placed later stays that far outside them. All of a
   device area must be on the chip (inside `chip_border_margin_um`).

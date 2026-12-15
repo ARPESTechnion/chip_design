@@ -33,10 +33,12 @@ the JJ direction, at the JJ end, as close to the end's middle as the rules
 allow.
 
 Growth: on a flake larger than drawn, the contacts' widths, gaps, reaches
-and corner offsets (SCALED_FIELDS) grow linearly by growth_factor -- the
-inner rectangle's short side over the drawing's (d1/d2_reference_short_side),
-limited to contact_growth_min .. contact_growth_max -- keeping the drawing's
-proportions; everything else keeps its set value.
+Growth: along the flake's length the contacts' sizes (SCALED_FIELDS) grow
+linearly by growth_factor -- the inner rectangle's long side over the
+drawing's (d1/d2_reference_long_side), limited to contact_growth_min ..
+contact_growth_max -- keeping the drawing's proportions. Across it the
+contacts span the flake plus the rules' overhangs. The JJ is as long as fits
+on the flake, jj_length .. jj_length_max.
 
 Both: the JJ ends half a narrow neck before the outer rectangle (smallest
 rectangle enclosing the flake), so the outer rectangle's edge crosses the
@@ -64,26 +66,21 @@ from .config import JJ_DIRECTIONS, JJConfig
 from .diagnostics import note
 from .geometry import ChipBounds, Point, blocking_rectangle, collides, largest_inscribed_rectangle, within_bounds
 
-SCALED_FIELDS = (
-    'current_width', 'current_overlap', 'd1_current_out_jj_side', 'd1_current_out_no_jj_side',
-    'd1_current_trace_offset', 'd2_current_out',
-    'voltage_width', 'min_voltage_current_distance', 'd1_voltage_out_jj_side', 'd1_voltage_out_no_jj_side',
-    'd2_voltage_out_trace_side', 'd2_voltage_out_no_trace_side', 'voltage_trace_width', 'voltage_trace_length',
-    'd1_voltage_trace_offset', 'd1_voltage_connector_offsets', 'd2_voltage_trace_offset',
-    'd2_voltage_connector_offset', 'voltage_trace_end_offset',
-)
-"""The contacts' widths, gaps, reaches and corner offsets: on a flake larger
-than drawn they grow linearly, keeping the drawing's proportions (user,
-2026-12-15). The JJ, its lead, the T-junction, the pads and the traces' pad
-ends keep their set values."""
+SCALED_FIELDS = ('current_width', 'current_overlap', 'min_voltage_current_distance', 'voltage_width')
+"""The contacts' sizes along the flake's length: on a flake longer than drawn
+they grow linearly, keeping the drawing's proportions along it (user,
+2026-12-15). Across the flake the contacts span it plus the rules'
+overhangs, whatever its width. The JJ (as long as fits, jj_length ..
+jj_length_max), the voltage trace and its offsets, the lead and the pads keep
+their set values."""
 
 
-def growth_factor(cfg: JJConfig, design: int, short_side: float) -> float:
-    """How much the contacts grow: the inner rectangle's short side over the
-    design's reference short side, limited to contact_growth_min ..
-    contact_growth_max."""
-    ref = cfg.d1_reference_short_side if design == 1 else cfg.d2_reference_short_side
-    return min(cfg.contact_growth_max, max(cfg.contact_growth_min, short_side / ref))
+def growth_factor(cfg: JJConfig, design: int, long_side: float) -> float:
+    """How much the contacts grow along the flake: the inner rectangle's long
+    side over the design's reference long side, limited to
+    contact_growth_min .. contact_growth_max."""
+    ref = cfg.d1_reference_long_side if design == 1 else cfg.d2_reference_long_side
+    return min(cfg.contact_growth_max, max(cfg.contact_growth_min, long_side / ref))
 
 
 def scaled(cfg: JJConfig, factor: float) -> JJConfig:
@@ -182,21 +179,42 @@ def _parallel_sides(inner: Polygon, design: int) -> list[LineString]:
 
 
 def _jj_at(yc: float, cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry,
-           sides: list[LineString]) -> tuple[Polygon | None, str]:
-    """The JJ centred at height yc, or (None, why not)."""
+           sides: list[LineString], voltage: BaseGeometry | None = None) -> tuple[Polygon | None, str]:
+    """The longest JJ (jj_length .. jj_length_max) centred at height yc, or
+    (None, why not even jj_length fits)."""
     xe = _right_exit(outer, yc)
     if xe is None:
         return None, 'outside the outer rectangle'
     x_end = xe - cfg.narrow_neck_length / 2
-    jj = box(x_end - cfg.jj_length, yc - cfg.jj_width / 2, x_end, yc + cfg.jj_width / 2)
-    if not _inside(jj, flake):
-        return None, 'not entirely on the flake'
-    over = jj.intersection(inner)
-    if over.is_empty or over.area < 1e-9:
-        return None, 'not over the inner rectangle'
-    if any(jj.distance(s) < cfg.min_jj_side_distance - 1e-9 for s in sides):
-        return None, f'closer than min_jj_side_distance ({cfg.min_jj_side_distance:g}) to an inner rectangle side'
-    return jj, ''
+
+    def check(length: float) -> tuple[Polygon | None, str]:
+        jj = box(x_end - length, yc - cfg.jj_width / 2, x_end, yc + cfg.jj_width / 2)
+        if not _inside(jj, flake):
+            return None, 'not entirely on the flake'
+        over = jj.intersection(inner)
+        if over.is_empty or over.area < 1e-9:
+            return None, 'not over the inner rectangle'
+        if any(jj.distance(s) < cfg.min_jj_side_distance - 1e-9 for s in sides):
+            return None, f'closer than min_jj_side_distance ({cfg.min_jj_side_distance:g}) to an inner rectangle side'
+        if voltage is not None and jj.distance(voltage) < cfg.min_jj_voltage_distance - 1e-9:
+            return None, f'closer than min_jj_voltage_distance ({cfg.min_jj_voltage_distance:g}) to the voltage contact'
+        return jj, ''
+
+    best, why = check(cfg.jj_length)
+    if best is None or cfg.jj_length_max <= cfg.jj_length:
+        return best, why
+    top, _ = check(cfg.jj_length_max)
+    if top is not None:
+        return top, ''
+    lo, hi = cfg.jj_length, cfg.jj_length_max          # lo fits, hi doesn't
+    while hi - lo > 0.001:
+        mid = (lo + hi) / 2
+        got, _ = check(mid)
+        if got is None:
+            hi = mid
+        else:
+            lo, best = mid, got
+    return best, ''
 
 
 def _jj_lead(jj: Polygon, cfg: JJConfig) -> tuple[Polygon, tuple[float, float, float, float]]:
@@ -291,7 +309,9 @@ def place_jj(
     theta = math.radians(abs(angle))
     if not 0 < cfg.contact_growth_min <= cfg.contact_growth_max:
         raise ValueError('jj.contact_growth_min must be > 0 and <= jj.contact_growth_max')
-    growth = growth_factor(cfg, design, min(rect.width, rect.height))
+    if cfg.jj_length_max < cfg.jj_length:
+        raise ValueError('jj.jj_length_max must be >= jj.jj_length')
+    growth = growth_factor(cfg, design, max(rect.width, rect.height))
     built = (_design1 if design == 1 else _design2)(scaled(cfg, growth), inner, outer, fl, rect.width, rect.height, theta)
     if built is None:
         return None
@@ -378,11 +398,9 @@ def _design1(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry,
     yc, lowest = iy1 - cfg.min_jj_side_distance - hw, v_top + cfg.min_jj_voltage_distance + hw
     jj, first_why = None, 'the inner rectangle is too short'
     while yc >= lowest - 1e-9:
-        jj, why = _jj_at(yc, cfg, inner, outer, flake, sides)
-        if jj is not None and jj.distance(voltage) >= cfg.min_jj_voltage_distance - 1e-9:
-            break
+        jj, why = _jj_at(yc, cfg, inner, outer, flake, sides, voltage)
         if jj is not None:
-            why = f'closer than min_jj_voltage_distance ({cfg.min_jj_voltage_distance:g}) to the voltage contact'
+            break
         if yc == iy1 - cfg.min_jj_side_distance - hw:
             first_why = why
         jj, yc = None, yc - _SCAN_STEP
@@ -435,9 +453,7 @@ def _design2(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry,
                      key=lambda y: abs(y - mid))
     jj, first_why = None, 'the inner rectangle is too narrow'
     for k, yc in enumerate(heights):
-        jj, why = _jj_at(yc, cfg, inner, outer, flake, sides)
-        if jj is not None and jj.distance(voltage) < cfg.min_jj_voltage_distance - 1e-9:
-            jj, why = None, f'closer than min_jj_voltage_distance ({cfg.min_jj_voltage_distance:g}) to the voltage contact'
+        jj, why = _jj_at(yc, cfg, inner, outer, flake, sides, voltage)
         if k == 0:
             first_why = why
         if jj is not None:

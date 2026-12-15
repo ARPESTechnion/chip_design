@@ -87,7 +87,7 @@ class TestDesign1(unittest.TestCase):
 
     def test_jj(self):
         jj, inner, outer = self.res.jj.bounds, self.res.inner_rect.bounds, self.res.outer_rect.bounds
-        self.assertAlmostEqual(jj[2] - jj[0], 4.5)
+        self.assertAlmostEqual(jj[2] - jj[0], 5.5, places=2)                 # as long as fits: flake 6 wide - 0.5
         self.assertAlmostEqual(jj[3] - jj[1], 0.5)
         self.assertAlmostEqual(inner[3] - jj[3], 0.5, places=1)              # as high as the rule allows
         self.assertAlmostEqual(outer[2] - jj[2], 0.5)                        # narrow neck's middle on the outer edge
@@ -140,8 +140,19 @@ class TestGrowth(unittest.TestCase):
     def test_drawn_size_not_grown(self):
         self.assertEqual(place_jj(rect(10, 6, 90), JJConfig(), EMPTY).growth, 1.0)
 
-    def test_contacts_grow_with_proportions(self):
-        res = place_jj(rect(20, 12, 90), JJConfig(), EMPTY)              # short side ~2x the drawn 6 um
+    def test_wider_flake_same_contacts_along_it(self):
+        """Width doesn't change the growth: contacts just span the wider flake."""
+        narrow, wide = (place_jj(rect(14, w, 90), JJConfig(), EMPTY) for w in (6, 12))
+        self.assertEqual(narrow.growth, wide.growth)
+        for res, w in ((narrow, 6), (wide, 12)):
+            inner = res.inner_rect.bounds
+            c = res.shapes['current'][0].bounds
+            self.assertAlmostEqual(inner[0] - c[0], 10.0)                    # overhangs as in the rules
+            self.assertAlmostEqual(c[2] - inner[2], 2.0)
+            self.assertAlmostEqual(c[3] - c[1], 5.0 * res.growth)
+
+    def test_contacts_grow_along_the_flake(self):
+        res = place_jj(rect(20, 6, 90), JJConfig(), EMPTY)               # long side ~2x the drawn 10 um
         k = res.growth
         self.assertTrue(1.9 < k < 2.0, k)
         inner = res.inner_rect.bounds
@@ -150,23 +161,30 @@ class TestGrowth(unittest.TestCase):
         vtrace = res.shapes['voltage'][1].bounds
         self.assertAlmostEqual(current[3] - current[1], 5.0 * k)
         self.assertAlmostEqual(current[3] - inner[1], 2.0 * k)
-        self.assertAlmostEqual(inner[0] - current[0], 10.0 * k)
         self.assertAlmostEqual(voltage[3] - voltage[1], 2.0 * k)
         self.assertAlmostEqual(voltage[1] - current[3], 2.0 * k)
-        self.assertAlmostEqual(vtrace[0] - current[2], 4.0 * k)
-        self.assertAlmostEqual(vtrace[3] - vtrace[1], 15.0 * k)
-        jj = res.jj.bounds                                               # the JJ keeps its size
-        self.assertAlmostEqual(jj[2] - jj[0], 4.5)
-        self.assertAlmostEqual(jj[3] - jj[1], 0.5)
+        self.assertAlmostEqual(inner[0] - current[0], 10.0)                  # across: not grown
+        self.assertAlmostEqual(vtrace[2] - vtrace[0], 3.0)                   # voltage trace: not grown
+        self.assertAlmostEqual(vtrace[3] - vtrace[1], 15.0)
+        self.assertAlmostEqual(res.jj.bounds[3] - res.jj.bounds[1], 0.5)
+
+    def test_jj_longest_in_range(self):
+        lengths = [place_jj(rect(14, w, 90), JJConfig(), EMPTY).jj for w in (6, 8, 12)]
+        got = [round(j.bounds[2] - j.bounds[0], 2) for j in lengths]
+        self.assertEqual(got, [5.5, 7.5, 10.0])                          # capped by jj_length_max
+        fixed = place_jj(rect(14, 12, 90), JJConfig(jj_length_max=4.5), EMPTY).jj
+        self.assertAlmostEqual(fixed.bounds[2] - fixed.bounds[0], 4.5)
+        with self.assertRaises(ValueError):
+            place_jj(rect(14, 12, 90), JJConfig(jj_length_max=3), EMPTY)
 
     def test_limits_from_config(self):
-        capped = place_jj(rect(20, 12, 90), JJConfig(contact_growth_max=1.5), EMPTY)
+        capped = place_jj(rect(20, 6, 90), JJConfig(contact_growth_max=1.5), EMPTY)
         self.assertEqual(capped.growth, 1.5)
         c = capped.shapes['current'][0].bounds
         self.assertAlmostEqual(c[3] - c[1], 7.5)                         # current_width 5 x 1.5
         floor = place_jj(rect(10, 6, 90), JJConfig(contact_growth_min=1.2), EMPTY)
         self.assertEqual(floor.growth, 1.2)
-        self.assertEqual(place_jj(rect(20, 12, 90), JJConfig(contact_growth_max=1.0), EMPTY).growth, 1.0)
+        self.assertEqual(place_jj(rect(20, 6, 90), JJConfig(contact_growth_max=1.0), EMPTY).growth, 1.0)
         with self.assertRaises(ValueError):
             place_jj(rect(10, 6, 90), JJConfig(contact_growth_min=2, contact_growth_max=1), EMPTY)
 

@@ -398,8 +398,9 @@ class JJConfig:
 
     The contact values below (current and voltage contacts, voltage trace,
     their gaps and corner offsets) are for the flake size of the drawings; on
-    a larger flake they grow together, within contact_growth_min ..
-    contact_growth_max (see those fields, jj.SCALED_FIELDS)."""
+    a longer flake their sizes along it grow together, within
+    contact_growth_min .. contact_growth_max (see those fields,
+    jj.SCALED_FIELDS)."""
 
     # ---- chip-wide choices ----
     direction: str = 'left_to_right'
@@ -446,10 +447,12 @@ class JJConfig:
 
     # ---- JJ and its lead ----
     jj_length: float = 4.5
+    jj_length_max: float = 10.0
     jj_width: float = 0.5
-    """The JJ itself: jj_length x jj_width ("JJ length 4.5 um (min value)",
-    "JJ width 0.5 um (min value)"), lying only on the flake, along the JJ
-    direction."""
+    """The JJ itself: jj_width wide and as long as fits, from jj_length up to
+    jj_length_max ("JJ length 4.5 um (min value)", "JJ width 0.5 um (min
+    value)"), lying only on the flake, along the JJ direction. jj_length_max
+    = jj_length gives a fixed length. The JJ doesn't grow with the contacts."""
 
     min_jj_voltage_distance: float = 1.0
     """"minimal JJ-voltage distance 1 um"."""
@@ -558,21 +561,22 @@ class JJConfig:
     """Design 2: the current contact reaches this far past the inner
     rectangle on both sides; its trace starts from its two upper corners."""
 
-    # ---- contact growth on larger flakes ----
-    d1_reference_short_side: float = 6.0
-    d2_reference_short_side: float = 5.0
-    """The inner rectangle's short side the contact values above are for (the
+    # ---- contact growth on longer flakes ----
+    d1_reference_long_side: float = 10.0
+    d2_reference_long_side: float = 12.5
+    """The inner rectangle's long side the contact values above are for (the
     design drawings: Design 1 is 6 x 10 um, Design 2 is 12.5 x 5 um)."""
 
     contact_growth_min: float = 1.0
     contact_growth_max: float = 3.0
-    """On a flake whose inner rectangle's short side is larger than the
-    reference, the contacts' widths, lengths, gaps and corner offsets all grow
-    by (short side / reference short side), keeping their proportions --
-    limited to contact_growth_min .. contact_growth_max. So the smallest a
-    contact value can be is its value above x contact_growth_min, the largest
-    x contact_growth_max (e.g. current_width 5 um: 5 .. 15 um). 1 .. 1 = no
-    growth. The JJ, its lead, the T-junction and the pads never grow."""
+    """Along the flake's length, the contacts keep the drawing's proportions:
+    current_width, current_overlap, min_voltage_current_distance and
+    voltage_width grow by (long side / reference long side), limited to
+    contact_growth_min .. contact_growth_max (e.g. current_width 5 um: 5 ..
+    15 um). 1 .. 1 = no growth. Across the flake the contacts simply span it
+    plus the overhangs above, whatever its width. Nothing else grows: the JJ
+    (see jj_length_max), the voltage trace and its offsets, the lead and the
+    pads keep their set values."""
 
 
 @dataclass
