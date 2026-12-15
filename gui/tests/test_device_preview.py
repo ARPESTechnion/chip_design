@@ -97,5 +97,39 @@ class TestPreviewInConfigTab(unittest.TestCase):
             win.deleteLater()
 
 
+class TestRotateTestRectangle(unittest.TestCase):
+    def test_15_degree_steps_wrap_and_redraw(self):
+        from gui.device_preview import DevicePreview
+        dp = DevicePreview()
+        self.addCleanup(dp.deleteLater)
+        ccw, cw = dp.rotate_buttons
+        self.assertEqual(dp.angle.singleStep(), 15.0)
+        ccw.click()
+        ccw.click()
+        self.assertEqual(dp.angle.value(), 30.0)
+        self.assertEqual(dp.flake_vertices(), rectangle_flake(dp.length.value(), dp.width.value(), 30.0))
+        cw.click()
+        self.assertEqual(dp.angle.value(), 15.0)
+        dp.angle.setValue(175.0)
+        ccw.click()                                  # past 180 wraps round to -170
+        self.assertEqual(dp.angle.value(), -170.0)
+        dp.angle.setValue(-170.0)
+        cw.click()                                   # -185 wraps round to 175
+        self.assertEqual(dp.angle.value(), 175.0)
+        dp.angle.setValue(-165.0)
+        cw.click()                                   # exactly -180 stays in range, shown as 180
+        self.assertEqual(dp.angle.value(), 180.0)
+
+    def test_buttons_only_for_the_test_rectangle(self):
+        from gui.device_preview import DevicePreview
+        dp = DevicePreview()
+        self.addCleanup(dp.deleteLater)
+        dp.flake_combo.addItem('a run flake', 0)
+        dp.flake_combo.setCurrentIndex(1)
+        self.assertFalse(any(b.isEnabled() for b in dp.rotate_buttons))
+        dp.flake_combo.setCurrentIndex(0)
+        self.assertTrue(all(b.isEnabled() for b in dp.rotate_buttons))
+
+
 if __name__ == '__main__':
     unittest.main()

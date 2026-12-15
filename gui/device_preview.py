@@ -4,7 +4,8 @@ drawn in CleWin layer colours, redrawn a moment after every change to the
 Contacts form (unsaved values included). Sits beside the Contacts form in
 the Contact placement tab.
 
-Flake: a test rectangle (length / width / rotation) or a real flake from a
+Flake: a test rectangle (length / width / rotation; ⟲ / ⟳ turn it by
+ROTATE_STEP_DEG = 15°) or a real flake from a
 run's cif_export_results/flakes/<image>.json. The device is placed alone on
 an empty chip, so only the flake itself and the settings decide the result.
 """
@@ -25,6 +26,7 @@ from .image_view import wheel_factor, zoom_at
 from .services.device_preview import LAYERS, Preview, RunFlake, flakes_from_file, preview, rectangle_flake
 
 DEBOUNCE_MS = 250
+ROTATE_STEP_DEG = 15.0   # the rotate buttons' and the Rotation box's step
 FILL_ALPHA = {'flake': 90, 'cut': 110, 'internal': 170, 'external': 150}
 
 
@@ -139,7 +141,15 @@ class DevicePreview(QWidget):
         row2 = QHBoxLayout()
         self.length = self._spin(row2, 'Length', 14.0, 0.5, 500.0, ' µm')
         self.width = self._spin(row2, 'Width', 6.0, 0.2, 500.0, ' µm')
-        self.angle = self._spin(row2, 'Rotation', 0.0, -180.0, 180.0, '°', step=5.0)
+        self.angle = self._spin(row2, 'Rotation', 0.0, -180.0, 180.0, '°', step=ROTATE_STEP_DEG)
+        self.angle.setToolTip(f'Counter-clockwise. The arrows step by {ROTATE_STEP_DEG:g}°; any angle can be typed.')
+        self.rotate_buttons = []
+        for text, sign, tip in (('⟲', +1, 'counter-clockwise'), ('⟳', -1, 'clockwise')):
+            b = QPushButton(f'{text} {ROTATE_STEP_DEG:g}°')
+            b.setToolTip(f'Rotate the test rectangle {ROTATE_STEP_DEG:g}° {tip}')
+            b.clicked.connect(lambda _=False, s=sign: self.rotate(s * ROTATE_STEP_DEG))
+            row2.addWidget(b)
+            self.rotate_buttons.append(b)
         row2.addStretch(1)
         v.addLayout(row2)
 
@@ -237,10 +247,18 @@ class DevicePreview(QWidget):
 
     def _on_flake_change(self) -> None:
         test = self.flake_combo.currentData() is None
-        for w in (self.length, self.width, self.angle):
+        for w in (self.length, self.width, self.angle, *self.rotate_buttons):
             w.setEnabled(test)
         self._zoom_pending = True
         self.schedule()
+
+    def rotate(self, delta_deg: float) -> None:
+        """Turn the test rectangle by delta_deg (counter-clockwise positive),
+        wrapping round to stay within -180..180°."""
+        a = (self.angle.value() + delta_deg + 180.0) % 360.0 - 180.0
+        if a == -180.0 and delta_deg < 0:
+            a = 180.0
+        self.angle.setValue(a)
 
     def _on_shape_change(self) -> None:
         self._zoom_pending = True

@@ -353,8 +353,9 @@ image at the dataset's own magnification when you have one.
 Beside the contacts form is the **device preview**: the Hall bar or Ring the
 pipeline would place, using the values in the form (saved or not). It is
 redrawn a moment after every change, so you can see what each Hall bar and
-Ring setting does. The flake is a test rectangle you size and rotate, or a
-real flake from a run (**Flakes from a run…** reads
+Ring setting does. The flake is a test rectangle you size and rotate (**⟲ 15°** /
+**⟳ 15°** turn it counter-clockwise / clockwise in 15° steps, as do the
+Rotation box's arrows; any angle can be typed), or a real flake from a run (**Flakes from a run…** reads
 `<output>/cif_export_results/flakes/<image>.json`). The device is placed
 alone on an empty chip, using the same `place_hall` / `place_ring` code as
 the pipeline. Layers use CleWin's colours and can be hidden one by one;
