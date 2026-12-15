@@ -138,8 +138,9 @@ def preview(cfg: ContactPlacementConfig, mode: str, verts: list[Point]) -> Previ
         out.notes.insert(0, f"Design {res.design}, inner rectangle turned {res.angle_deg:+.1f}° from that design's "
                             f"zero; JJ direction {res.direction.replace('_', ' ')}; "
                             + (f"contacts grown ×{res.growth:.2f} (flake longer than drawn); " if res.growth > 1 else '')
-                            + f"4 pads, "
-                            f"device area {cfg.jj.device_area:g} µm square")
+                            + ("4 pads centred, " if res.layout == 0 else
+                               f"4 pads shifted ({res.shift_um[0]:+.0f}, {res.shift_um[1]:+.0f}) µm, ")
+                            + f"device area {cfg.jj.device_area:g} µm square")
     elif res is not None:
         out.focus += [g for k in ('cut', 'internal') for g in out.layers[k]]
         far = max((p.radial_dist or 0.0) for p in res.external) if res.external else 0.0

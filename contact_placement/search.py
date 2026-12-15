@@ -3,7 +3,9 @@ Contact placement as a search: choose, for every candidate flake, one Hall or
 Ring option (or none) so the total objective is as high as possible, instead
 of layout.place_all's greedy one-pass placement in score order.
 
-Options per flake: Hall (one option -- its own adaptive pad search), and Ring
+Options per flake: JJ (one option per pad block position, JJConfig.pad_shift_steps
+per axis, centred first -- if num_jjs_to_try > 0), Hall (one option -- its own
+adaptive pad search), and Ring
 at 2 exit sides x SearchConfig.ring_distance_levels pad-distance BANDS
 (farthest first): band k starts at distance level k and slides inward in
 1 um steps up to level k+1, so together the bands cover every distance the
@@ -66,6 +68,7 @@ from shapely.geometry import Polygon as ShapelyPolygon
 from .config import ContactPlacementConfig
 from .geometry import ChipBounds, collides, largest_inscribed_rectangle
 from .hall import HallResult, place_hall
+from .jj import JJResult, jj_core, jj_layout
 from .ring import RingResult, place_ring
 
 try:  # progress/stop hooks for a front end (pipeline_progress.py at the repo root); no-ops otherwise
@@ -80,18 +83,24 @@ except ImportError:  # pragma: no cover -- module used outside the repo root
 
 @dataclass(frozen=True)
 class Option:
-    mode: Literal['hall', 'ring']
+    mode: Literal['jj', 'hall', 'ring']
     side: float | None = None   # Ring exit side (+1 / -1)
     level: int | None = None    # Ring pad distance level, 0 = farthest
+    layout: int | None = None   # JJ pad block position (index into jj_core(...).shifts), 0 = centred
 
 
 @dataclass
 class _Placement:
     option: Option
-    result: HallResult | RingResult
-    geom: BaseGeometry
+    result: HallResult | RingResult | JJResult
+    geom: BaseGeometry          # Hall / Ring: its metal; JJ: its device area
     pads: BaseGeometry
     bounds: tuple[float, float, float, float]
+    block: BaseGeometry | None = None   # what others must avoid (JJ: device area + min_device_spacing; else geom)
+
+    @property
+    def keepout(self) -> BaseGeometry:
+        return self.block if self.block is not None else self.geom
 
 
 @dataclass
@@ -136,6 +145,7 @@ class _Searcher:
         self.n_levels = max(1, int(self.s.ring_distance_levels))
         self.steps = 0
         self.cache: dict = {}
+        self.jj_cores: dict = {}
         self.objective = {'heuristic': 'weighted'}.get(self.s.objective, self.s.objective)
         checks = {
             'objective': (self.objective, ('count', 'score', 'weighted')),
@@ -185,22 +195,31 @@ class _Searcher:
             base = f.score
         else:
             base = self.weighted(f, opt)
+        if opt.mode == 'jj':
+            return base * self.s.jj_weight
         return base * self.s.hall_weight if opt.mode == 'hall' else base
 
     def _option_key(self, f: _Flake, opt: Option):
-        """Sort key for option_order (heuristic only). Distance level: Hall
-        counts as the farthest (it has no distance penalty)."""
-        level = 0 if opt.mode == 'hall' else opt.level
-        hall_first = 0 if opt.mode == 'hall' else 1
+        """Sort key for option_order (heuristic only). Distance level: JJ and
+        Hall count as the farthest (no distance penalty); JJ first, then
+        Hall, then Ring; JJ layouts centred first."""
+        level = opt.level if opt.mode == 'ring' else 0
+        rank = {'jj': 0, 'hall': 1, 'ring': 2}[opt.mode]
+        layout = opt.layout or 0
         if self.s.option_order == 'distance':
-            return (level, hall_first)
+            return (level, rank, layout)
         if self.s.option_order == 'score':
-            return (-f.score, level, hall_first)  # same for every option of one flake -> by distance
-        w = self.weighted(f, opt) * (self.s.hall_weight if opt.mode == 'hall' else 1.0)
-        return (-w, level, hall_first)
+            return (-f.score, level, rank, layout)  # same for every option of one flake -> by distance
+        w = self.weighted(f, opt) * {'jj': self.s.jj_weight, 'hall': self.s.hall_weight}.get(opt.mode, 1.0)
+        return (-w, level, rank, layout)
 
     def _all_options(self, f: _Flake) -> list[Option]:
         opts: list[Option] = []
+        if self.cfg.num_jjs_to_try > 0:
+            core = jj_core(f.candidate.vertices_um, self.cfg.jj)
+            if core is not None:
+                self.jj_cores[f.idx] = core
+                opts += [Option('jj', layout=k) for k in range(len(core.shifts))]
         if self.cfg.num_halls_to_try > 0:
             try:
                 nf = largest_inscribed_rectangle(f.candidate.vertices_um)
@@ -215,6 +234,14 @@ class _Searcher:
 
     def _place(self, f: _Flake, opt: Option, occupied: BaseGeometry, other_pads: BaseGeometry | None):
         verts = f.candidate.vertices_um
+        from .layout import _committed_geometry
+        if opt.mode == 'jj':
+            # Other flakes don't block a JJ device; only what's placed does.
+            res = jj_layout(self.jj_cores[f.idx], opt.layout, self.cfg.jj, occupied, self.chip_bounds)
+            if res is None:
+                return None
+            block = _committed_geometry('jj', res)
+            return _Placement(opt, res, res.device_area, ShapelyPolygon(), block.bounds, block)
         if opt.mode == 'hall':
             res = place_hall(verts, self.cfg.hall, occupied, self.chip_bounds, other_pads)
         else:
@@ -225,14 +252,13 @@ class _Searcher:
             )
         if res is None:
             return None
-        from .layout import _committed_geometry
         geom = _committed_geometry(opt.mode, res)
         pads = unary_union([p.pad for p in res.external])
         return _Placement(opt, res, geom, pads, geom.bounds)
 
     def _precompute_alone(self, f: _Flake, center) -> None:
         for opt in self._all_options(f):
-            pl = self._place(f, opt, f.local_bodies, None)
+            pl = self._place(f, opt, ShapelyPolygon() if opt.mode == 'jj' else f.local_bodies, None)
             if pl is not None:
                 f.alone[opt] = pl
                 f.values[opt] = self.value(f, opt)
@@ -242,6 +268,7 @@ class _Searcher:
         # their alone footprints bound them; Hall re-runs its own pad-distance
         # search, so it may land anywhere in its work area.
         boxes = [_grow(pl.bounds, self._band_width(pl)) for o, pl in f.alone.items() if o.mode == 'ring']
+        boxes += [pl.bounds for o, pl in f.alone.items() if o.mode == 'jj']   # fixed layouts
         if any(o.mode == 'hall' for o in f.alone):
             h = self.cfg.hall.work_area / 2
             boxes.append((center[0] - h, center[1] - h, center[0] + h, center[1] + h))
@@ -263,7 +290,7 @@ class _Searcher:
         f.alone[opt] = pl
         f.values[opt] = self.value(f, opt)
         f.options = sorted(f.alone, key=lambda o: self._option_key(f, o))
-        b = pl.bounds if opt.mode == 'hall' else _grow(pl.bounds, self._band_width(pl))
+        b = _grow(pl.bounds, self._band_width(pl)) if opt.mode == 'ring' else pl.bounds
         b = _grow(b, self.spacing + 5.0)
         r = f.reach
         f.reach = (min(r[0], b[0]), min(r[1], b[1]), max(r[2], b[2]), max(r[3], b[3]))
@@ -272,10 +299,19 @@ class _Searcher:
 
     def _compatible(self, pl: _Placement, placed: list[_Placement]) -> bool:
         grown = _grow(pl.bounds, self.spacing)
+        jj_gap = self.cfg.jj.min_device_spacing - 1e-9
         for q in placed:
             if not _bbox_overlap(grown, q.bounds):
                 continue
-            if collides(pl.geom, q.geom) or pl.pads.distance(q.pads) < self.spacing - 1e-9:
+            a, b = pl.option.mode == 'jj', q.option.mode == 'jj'
+            if a and b:
+                if pl.geom.distance(q.geom) < jj_gap:      # device areas min_device_spacing apart
+                    return False
+            elif a or b:
+                jj, other = (pl, q) if a else (q, pl)
+                if collides(other.geom, jj.keepout):         # Hall / Ring metal outside the JJ's keep-out
+                    return False
+            elif collides(pl.geom, q.geom) or pl.pads.distance(q.pads) < self.spacing - 1e-9:
                 return False
         return True
 
@@ -283,11 +319,13 @@ class _Searcher:
         alone = f.alone[opt]
         if self._compatible(alone, placed):
             return alone
+        if opt.mode == 'jj':
+            return None   # a JJ layout is fixed: it can't move out of the way
         near = tuple(sorted(id(q) for q in placed if _bbox_overlap(f.reach, q.bounds)))
         key = (f.idx, opt, near)
         if key not in self.cache:
             near_pl = [q for q in placed if _bbox_overlap(f.reach, q.bounds)]
-            occupied = unary_union([f.local_bodies] + [q.geom for q in near_pl])
+            occupied = unary_union([f.local_bodies] + [q.keepout for q in near_pl])
             pads = unary_union([q.pads for q in near_pl])
             pl = self._place(f, opt, occupied, pads)
             # The fresh placement avoided `near_pl`; anything farther can't touch it.
@@ -339,7 +377,7 @@ class _Searcher:
 
         placed: list[_Placement] = []
         chosen: list[tuple[_Flake, _Placement]] = []
-        counts = {'hall': 0, 'ring': 0}
+        counts = {'jj': 0, 'hall': 0, 'ring': 0}
         best = {'value': -1.0, 'score': -1.0, 'layout': []}
         stop_at = self.steps + budget  # the incumbent pass below counts too
         state = {'value': 0.0, 'score': 0.0, 'exhausted': False}
@@ -398,7 +436,8 @@ class _Searcher:
 
         passes = [
             [[(f, f.by_value if independent[i] else f.options) for i, f in enumerate(flakes)]],
-            [[(f, [o for o in f.options if o.mode == 'hall']) for f in flakes],
+            [[(f, [o for o in f.options if o.mode == 'jj']) for f in flakes],
+             [(f, [o for o in f.options if o.mode == 'hall']) for f in flakes],
              [(f, [o for o in f.options if o.mode == 'ring']) for f in flakes]],
         ]
         for phases in passes:
@@ -442,20 +481,33 @@ class _Searcher:
 
 def place_all_search(config: ContactPlacementConfig, candidates, chip_bounds: ChipBounds | None,
                      obstacles: BaseGeometry | None = None):
-    """Search-based replacement for layout.place_all's greedy loop. Returns
-    one layout.PlacementResult per candidate (mode None = no contacts).
-    obstacles: geometry placed before the search (the JJ devices, see
-    layout.place_candidates), avoided like another flake's outline."""
+    """Search-based replacement for layout.place_all's greedy loop: JJ, Hall
+    and Ring options together. Returns one layout.PlacementResult per
+    candidate (mode None = no contacts). obstacles: geometry placed before
+    the search, avoided like another flake's outline."""
     from .contacts import distance_level
-    from .layout import PlacementResult, _committed_geometry, _place_greedy
+    from .layout import PlacementResult, _committed_geometry, _place_greedy, _place_jj_greedy
 
     searcher = _Searcher(config, candidates, chip_bounds, obstacles)
 
-    # The greedy layout is the search's starting point (see module docstring).
-    greedy = _place_greedy(config, candidates, chip_bounds, obstacles)
+    # The greedy layout (JJ pass, then Hall / Ring) is the search's starting
+    # point (see module docstring).
+    jj_done, jj_geom = _place_jj_greedy(config, candidates, chip_bounds)
+    rest = [c for c in candidates if id(c) not in jj_done]
+    if obstacles is not None and not obstacles.is_empty:
+        jj_geom = unary_union([jj_geom, obstacles])
+    by_id = {id(r.candidate): r for r in _place_greedy(config, rest, chip_bounds, jj_geom)}
+    greedy = [jj_done.get(id(c)) or by_id[id(c)] for c in candidates]
     seeds: dict[int, _Placement] = {}
     for f, g in zip(searcher.flakes, greedy):
         if g.mode is None:
+            continue
+        if g.mode == 'jj':
+            opt = Option('jj', layout=g.result.layout)
+            block = _committed_geometry('jj', g.result)
+            pl = _Placement(opt, g.result, g.result.device_area, ShapelyPolygon(), block.bounds, block)
+            searcher.add_option(f, opt, pl)
+            seeds[f.idx] = pl
             continue
         if g.mode == 'hall':
             opt = Option('hall')
@@ -468,7 +520,7 @@ def place_all_search(config: ContactPlacementConfig, candidates, chip_bounds: Ch
         seeds[f.idx] = pl
 
     clusters = sorted(searcher.clusters(), key=len)
-    caps = {'hall': config.num_halls_to_try, 'ring': config.num_rings_to_try}
+    caps = {'jj': config.num_jjs_to_try, 'hall': config.num_halls_to_try, 'ring': config.num_rings_to_try}
     results = {id(c): PlacementResult(candidate=c, mode=None, result=None) for c in candidates}
 
     remaining_steps = config.search.max_steps

@@ -285,16 +285,61 @@ class TestJJEnd(unittest.TestCase):
 class TestChecks(unittest.TestCase):
     def test_obstacle_and_bounds(self):
         verts = rect(10, 6, 90)
-        self.assertIsNone(place_jj(verts, JJConfig(), box(-150, 150, -50, 250)))   # on the upper-left pad
+        centred = dict(layout=0)
+        self.assertIsNone(place_jj(verts, JJConfig(), box(-150, 150, -50, 250), **centred))   # on the upper-left pad
         self.assertIsNone(place_jj(verts, JJConfig(), EMPTY, chip_bounds=(-250, -250, 250, 250)))
-        self.assertIsNotNone(place_jj(verts, JJConfig(), EMPTY, chip_bounds=(-301, -301, 301, 301)))   # inner centre is on a 0.1 um grid
+        self.assertIsNotNone(place_jj(verts, JJConfig(), EMPTY, chip_bounds=(-301, -301, 301, 301), **centred))
+        moved = place_jj(verts, JJConfig(), box(-150, 150, -50, 250))                    # the pad block moves away
+        self.assertIsNotNone(moved)
+        self.assertNotEqual(moved.layout, 0)
+        self.assertFalse(any(g.intersects(box(-150, 150, -50, 250)) for g in moved.metal))
 
     def test_device_spacing(self):
         verts = rect(10, 6, 90)
-        near = box(300 + 50, -300, 900, 300)             # 50 um from this device's area
+        near = box(300 + 50, -300, 900, 300)             # 50 um from the centred device's area
         far = box(300 + 101, -300, 1000, 300)
-        self.assertIsNone(place_jj(verts, JJConfig(), EMPTY, other_devices=near))
-        self.assertIsNotNone(place_jj(verts, JJConfig(), EMPTY, other_devices=far))
+        self.assertIsNone(place_jj(verts, JJConfig(), EMPTY, other_devices=near, layout=0))
+        self.assertIsNotNone(place_jj(verts, JJConfig(), EMPTY, other_devices=far, layout=0))
+        moved = place_jj(verts, JJConfig(), EMPTY, other_devices=near)                   # shifts left by >= 50
+        self.assertIsNotNone(moved)
+        self.assertGreaterEqual(moved.device_area.distance(near), 100 - 1e-9)
+        self.assertIsNone(place_jj(verts, JJConfig(pad_shift_steps=1), EMPTY, other_devices=near))
+
+
+class TestMovablePads(unittest.TestCase):
+    def test_layouts_keep_the_rules(self):
+        from contact_placement.jj import jj_core, jj_layout
+        cfg = JJConfig()
+        for verts in (rect(10, 6, 90), rect(12.5, 5, 20), rect(14, 6, -60)):
+            core = jj_core(verts, cfg)
+            self.assertEqual(core.shifts[0], (0.0, 0.0))                   # centred first
+            self.assertEqual(len(core.shifts), 65)                         # + 8 x 8
+            n_ok = 0
+            for k in range(len(core.shifts)):
+                res = jj_layout(core, k, cfg, EMPTY)
+                if res is None:
+                    continue
+                n_ok += 1
+                gap = box(*res.pads[0].bounds).union(box(*res.pads[3].bounds)).envelope
+                inner_gap = gap.buffer(-200, join_style=2)                 # the 200 x 200 gap between the pads
+                self.assertTrue(inner_gap.buffer(1e-6).contains(Polygon(verts)), k)
+                metal = res.metal
+                for i, a in enumerate(metal):                               # still no overlaps
+                    for b in metal[i + 1:]:
+                        self.assertLess(a.intersection(b).area, 1e-6)
+                for pad in res.pads:                                        # a 22 um base on an inner edge
+                    touching = [g for g in metal if g is not pad and g.intersection(pad).length > 1]
+                    self.assertTrue(any(abs(g.intersection(pad.exterior).length - 22) < 0.05 for g in touching), k)
+            self.assertGreater(n_ok, 40)
+
+    def test_angle_rule(self):
+        from contact_placement.jj import _angle_ok
+        back = (1.0, 0.0)                                                   # the part lies to the +x side
+        self.assertTrue(_angle_ok((0, 0), (0, 1), back, ((-10, 0), (-10, 1)), 100))    # straight on: 180
+        self.assertTrue(_angle_ok((0, 0), (0, 1), back, ((-3, 10), (-2, 10)), 100))     # 105 deg
+        self.assertFalse(_angle_ok((0, 0), (0, 1), back, ((-1, 10), (0, 10)), 100))     # 93 deg
+        self.assertFalse(_angle_ok((0, 0), (0, 1), back, ((5, 10), (6, 10)), 100))      # folds back over the part
+        self.assertFalse(place_jj(rect(10, 6, 90), JJConfig(min_trace_angle_deg=179.9), EMPTY))
 
 
 class TestPipeline(unittest.TestCase):
@@ -313,9 +358,14 @@ class TestPipeline(unittest.TestCase):
         cfg = replace(ContactPlacementConfig(), num_jjs_to_try=10, num_halls_to_try=0, num_rings_to_try=0)
         with redirect_stdout(io.StringIO()):
             res = place_candidates(cfg, self._cands(), None)
-        self.assertEqual([r.mode for r in res], ['jj', None, 'jj'])       # B too close to A
-        a, c = res[0].result.device_area, res[2].result.device_area
-        self.assertGreaterEqual(a.distance(c), 100 - 1e-9)
+        self.assertEqual([r.mode for r in res], ['jj', 'jj', 'jj'])       # B's pads move away from A's
+        areas = [r.result.device_area for r in res]
+        for i, a in enumerate(areas):
+            for b in areas[i + 1:]:
+                self.assertGreaterEqual(a.distance(b), 100 - 1e-9)
+        fixed = replace(cfg, jj=replace(cfg.jj, pad_shift_steps=1))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual([r.mode for r in place_candidates(fixed, self._cands(), None)], ['jj', None, 'jj'])
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / 'contacts.cif'
             write_placement_cif(res, cfg, path)
@@ -330,6 +380,20 @@ class TestPipeline(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             res = place_candidates(cfg, cands, None)
         self.assertEqual([r.mode for r in res], ['jj', None])
+
+    def test_search_places_jj(self):
+        cfg = replace(ContactPlacementConfig(), num_jjs_to_try=10, num_halls_to_try=0, num_rings_to_try=0)
+        cfg = replace(cfg, search=replace(cfg.search, strategy='search'))
+        with redirect_stdout(io.StringIO()):
+            res = place_candidates(cfg, self._cands(), None)
+        self.assertEqual([r.mode for r in res], ['jj', 'jj', 'jj'])
+        areas = [r.result.device_area for r in res]
+        for i, a in enumerate(areas):
+            for b in areas[i + 1:]:
+                self.assertGreaterEqual(a.distance(b), 100 - 1e-9)
+        capped = replace(cfg, num_jjs_to_try=1)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(sum(r.mode == 'jj' for r in place_candidates(capped, self._cands(), None)), 1)
 
     def test_hall_ring_avoid_jj(self):
         cfg = replace(ContactPlacementConfig(), num_jjs_to_try=1, num_halls_to_try=5, num_rings_to_try=0)

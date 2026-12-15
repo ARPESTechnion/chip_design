@@ -104,6 +104,7 @@ def run(config: ContactPlacementConfig) -> list[dict]:
             'exit_side': r.exit_side, 'distance_level': r.distance_level,
             'jj_design': r.result.design if r.mode == 'jj' else None,
             'jj_angle_deg': round(r.result.angle_deg, 2) if r.mode == 'jj' else None,
+            'jj_pad_shift_um': [round(v, 2) for v in r.result.shift_um] if r.mode == 'jj' else None,
             'objective_value': r.value, 'weighted_value': r.weighted_value,
         }
         for r in results

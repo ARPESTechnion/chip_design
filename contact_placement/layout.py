@@ -156,18 +156,19 @@ def place_all(config: ContactPlacementConfig) -> list[PlacementResult]:
 
 def place_candidates(config: ContactPlacementConfig, candidates: list[FlakeCandidate],
                      chip_bounds: ChipBounds | None) -> list[PlacementResult]:
-    """place_all's work once the candidates and chip bounds are known: JJ
-    first (greedy, up to num_jjs_to_try attempts), then Hall / Ring on the
-    flakes left, by search.strategy, kept clear of the JJ devices."""
+    """place_all's work once the candidates and chip bounds are known.
+    'greedy': JJ first (up to num_jjs_to_try attempts, each trying the pad
+    block positions centred first), then Hall / Ring on the flakes left,
+    kept clear of the JJ devices. 'search': JJ, Hall and Ring options in one
+    branch-and-bound (search.py), starting from that greedy layout."""
     if config.search.strategy not in ('search', 'greedy'):
         raise ValueError(f"search.strategy must be 'search' or 'greedy', got {config.search.strategy!r}")
-    jj_done, jj_geom = _place_jj_greedy(config, candidates, chip_bounds)
-    rest = [c for c in candidates if id(c) not in jj_done]
     if config.search.strategy == 'search':
         from .search import place_all_search
-        others = place_all_search(config, rest, chip_bounds, obstacles=jj_geom)
-    else:
-        others = _place_greedy(config, rest, chip_bounds, obstacles=jj_geom)
+        return place_all_search(config, candidates, chip_bounds)
+    jj_done, jj_geom = _place_jj_greedy(config, candidates, chip_bounds)
+    rest = [c for c in candidates if id(c) not in jj_done]
+    others = _place_greedy(config, rest, chip_bounds, obstacles=jj_geom)
     by_id = {id(r.candidate): r for r in others}
     return [jj_done.get(id(c)) or by_id[id(c)] for c in candidates]
 

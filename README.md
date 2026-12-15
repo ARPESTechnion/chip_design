@@ -635,9 +635,9 @@ Each device has:
 - the JJ (`jj_width` 0.5 µm wide, 4.5 µm up to `jj_length_max` long), lying only on the flake,
   then a narrow neck, a wide neck, a funnel and a T-junction;
 - 4 pads (`pad_size` 200 µm, `pad_spacing` 200 µm apart) in a 2 × 2 block,
-  centred on the flake in a `device_area` square (600 µm);
-- traces joining each part to its pad, overlapping the pad's inner corner in
-  a 15 µm triangle (`pad_corner_overlap`).
+  in a `device_area` square (600 µm) that moves with the block;
+- traces joining each part to its pad, each ending in a 22 µm base
+  (`trace_base_width`) on one of the pad's edges facing the gap.
 
 Every shape goes on the external layer (L040); there is no cut mask. Every
 rule value is a field of the `jj` block, and its help text quotes the rule.
@@ -672,6 +672,16 @@ fit, and BE's flake did not.
   highest. The current trace goes to the upper no-JJ-side pad (the lower one
   when mirrored) and the voltage trace to the other no-JJ-side pad. The
   T-junction's two exits go to the two pads on the JJ side.
+- **Movable pads.** The pad block need not be centred on the flake. It may
+  sit anywhere that keeps the flake inside the 200 × 200 µm gap between the
+  pads; `pad_shift_steps` (8) positions are tried per axis, so 8 × 8 = 64
+  layouts plus the centred one, which is tried first.
+- **Traces.** Each trace's 22 µm base may sit at `trace_base_positions` (8)
+  places along its pad's two edges facing the gap (4 on each, from the inner
+  corner outward); the shortest trace that keeps the rules is used. Every
+  trace keeps at least `min_trace_angle_deg` (100°) to the part it leaves
+  (current contact, voltage trace, T-junction exit; 180° = straight on). The
+  traces needn't be symmetric.
 - **No overlaps.** Shapes only touch, never overlap (the CAD would write an
   overlap as a double layer): connectors and traces are cut back to the edge
   of the contact, voltage trace or pad they join.
@@ -689,12 +699,20 @@ fit, and BE's flake did not.
   `jj_length_max` (10 µm). The voltage trace and its offsets, the lead and
   the pads keep their set sizes.
 - **Spacing.** Device areas keep `min_device_spacing` (100 µm) apart, and
-  Hall / Ring geometry placed later stays that far outside them. All of a
-  device area must be on the chip (inside `chip_border_margin_um`).
-- **Order.** JJ is tried first: `num_jjs_to_try` attempts in score order,
-  where failed attempts count. Hall and Ring then work on the flakes left
-  over, with either `search.strategy`; the JJ pass itself is always greedy.
-  For a JJ-only chip, set `num_halls_to_try` and `num_rings_to_try` to `0`.
+  Hall / Ring geometry stays that far outside them. All of a device area
+  must be on the chip (inside `chip_border_margin_um`). Other flakes don't
+  block a JJ device: its metal may cover flakes that get no device.
+- **Order, `"greedy"`.** JJ is tried first: `num_jjs_to_try` attempts in
+  score order (failed attempts count), each taking the first pad block
+  position that fits, centred first. Hall and Ring then work on the flakes
+  left over.
+- **Order, `"search"`.** JJ is a third option type in the search, next to
+  Hall and Ring: each pad block position is one option, so the search can
+  move devices to fit more of them. `num_jjs_to_try` is then the most JJ
+  devices allowed, and `search.jj_weight` (2.0) multiplies a JJ device's
+  objective value, so JJ is preferred over Hall (`hall_weight` 1.5) and
+  Ring. The search starts from the greedy layout, so it never does worse.
+- For a JJ-only chip, set `num_halls_to_try` and `num_rings_to_try` to `0`.
 
 When a flake can't take a JJ device, the GUI's device preview says which
 rule failed. Try it on the test rectangle: rotate it with ⟲ / ⟳ 15° to see

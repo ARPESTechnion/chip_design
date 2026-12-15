@@ -349,6 +349,10 @@ class SearchConfig:
     """Among layouts with the same objective value, prefer the one with the
     higher total flake score."""
 
+    jj_weight: float = 2.0
+    """A JJ device's objective value is multiplied by this (like hall_weight),
+    so JJ is preferred over Hall and Ring. 1.0 = no preference."""
+
     hall_weight: float = 1.5
     """A Hall placement's objective value is multiplied by this (count: a Hall
     counts as hall_weight flakes, a Ring as 1; score / weighted: the Hall's
@@ -437,9 +441,26 @@ class JJConfig:
     keep this far apart, and later Hall / Ring geometry stays this far
     outside a JJ device area."""
 
-    pad_corner_overlap: float = 15.0
-    """A trace overlaps its pad's inner corner in a triangle with 15 um legs
-    along the two pad edges; the trace's end is that triangle's long side."""
+    pad_shift_steps: int = 8
+    """The 2 x 2 pad block need not be centred on the flake: it may sit
+    anywhere that keeps the flake inside the gap between the pads. This many
+    positions are tried per axis over that range (8 x 8 = 64 layouts per
+    flake, plus the centred one, which is tried first). The search keeps them
+    all as options; greedy takes the first that fits, nearest the centre
+    first. 1 = centred only."""
+
+    trace_base_width: float = 22.0
+    trace_base_positions: int = 8
+    """A trace ends in a base trace_base_width long lying on one of its pad's
+    two edges facing the gap between the pads (touching, not overlapping the
+    pad). trace_base_positions places are tried, half on each edge, from the
+    inner corner outward; the shortest trace that keeps the other rules is
+    used. The traces needn't be symmetric."""
+
+    min_trace_angle_deg: float = 100.0
+    """Every trace keeps at least this angle to the part it leaves (current
+    contact, voltage trace, T-junction exit): 180 = straight on, smaller =
+    turning back toward the part."""
 
     min_net_gap: float = 1.0
     """Smallest gap allowed between the current, voltage and JJ metal (each

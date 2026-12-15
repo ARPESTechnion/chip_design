@@ -32,7 +32,6 @@ contact min_voltage_current_distance further in -- while the JJ stays along
 the JJ direction, at the JJ end, as close to the end's middle as the rules
 allow.
 
-Growth: on a flake larger than drawn, the contacts' widths, gaps, reaches
 Growth: along the flake's length the contacts' sizes (SCALED_FIELDS) grow
 linearly by growth_factor -- the inner rectangle's long side over the
 drawing's (d1/d2_reference_long_side), limited to contact_growth_min ..
@@ -43,10 +42,17 @@ on the flake, jj_length .. jj_length_max.
 Both: the JJ ends half a narrow neck before the flake's own edge in its row
 (jj_end_at='flake_edge', default) or the outer rectangle (smallest rectangle
 enclosing the flake, jj_end_at='outer_rectangle'), so that edge crosses the
-middle of the narrow neck; it must lie on the flake. The voltage trace,
-connectors and traces join at the corners the rules give; the voltage and
-current traces go to the two pads on the no-JJ side (current to the upper
-one), the T-junction's two exits to the two pads on the JJ side.
+middle of the narrow neck; it must lie on the flake. The voltage trace and
+connectors join at the corners the rules give.
+
+Pads and traces: the 2 x 2 pad block need not be centred on the flake --
+any position keeping the flake inside the gap between the pads, sampled
+pad_shift_steps times per axis (jj_core(...).shifts, centred first). The
+current and voltage traces go to the two pads on the no-JJ side (current to
+the upper one), the T-junction's two exits to the two pads on the JJ side;
+each trace ends in a trace_base_width base on one of its pad's two edges
+facing the gap (trace_base_positions places), keeps min_trace_angle_deg to
+the part it leaves, and needn't mirror the others.
 
 Pure function like place_hall / place_ring: returns the geometry or None,
 never changes `occupied`; contact_placement.diagnostics.note() records why
@@ -64,6 +70,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from .config import JJ_DIRECTIONS, JJConfig
+from .diagnostics import collect_failures
 from .diagnostics import note
 from .geometry import ChipBounds, Point, blocking_rectangle, collides, largest_inscribed_rectangle, within_bounds
 
@@ -114,6 +121,8 @@ class JJResult:
     jj: Polygon | None = None                   # the JJ itself (also in shapes['jj'])
     growth: float = 1.0                         # how much the contacts grew (growth_factor)
     pads: list[Polygon] = field(default_factory=list)   # the 4 pads (also in shapes)
+    layout: int = 0                             # index of the pad block position (jj_core(...).shifts)
+    shift_um: Point = (0.0, 0.0)                # pad block's offset from the inner rectangle's centre (drawn frame)
     device_spacing: float = 0.0                 # JJConfig.min_device_spacing, kept clear around device_area
     notes: list[str] = field(default_factory=list)
 
@@ -246,41 +255,110 @@ def _jj_lead(jj: Polygon, cfg: JJConfig) -> tuple[Polygon, tuple[float, float, f
     return Polygon(top + bottom), bar
 
 
-def _pad(sx: int, sy: int, cfg: JJConfig) -> Polygon:
+def _pad(sx: int, sy: int, cfg: JJConfig, shift: Point = (0.0, 0.0)) -> Polygon:
     g, s = cfg.pad_spacing / 2, cfg.pad_size
     xa, xb = sorted((sx * g, sx * (g + s)))
     ya, yb = sorted((sy * g, sy * (g + s)))
-    return box(xa, ya, xb, yb)
+    return box(xa + shift[0], ya + shift[1], xb + shift[0], yb + shift[1])
 
 
-def _trace(a: Point, b: Point, sx: int, sy: int, cfg: JJConfig) -> Polygon | None:
-    """Trace from a contact's two end points to the inner corner of pad
-    (sx, sy), overlapping that corner in the pad_corner_overlap triangle."""
-    g, leg = cfg.pad_spacing / 2, cfg.pad_corner_overlap
-    corner = (sx * g, sy * g)
-    p1, p2 = (sx * (g + leg), sy * g), (sx * g, sy * (g + leg))
-    options = [Polygon([a, b, p2, corner, p1]), Polygon([a, b, p1, corner, p2])]
-    valid = [p for p in options if p.is_valid and p.area > 0]
-    return min(valid, key=lambda p: p.length) if valid else None
+def _bases(sx: int, sy: int, cfg: JJConfig, shift: Point) -> list[tuple[Point, Point]]:
+    """Where a trace's base (trace_base_width long) may sit on pad (sx, sy):
+    trace_base_positions places spread over the pad's two edges facing the
+    gap between the pads (half on each), from the inner corner outward."""
+    g, s, w = cfg.pad_spacing / 2, cfg.pad_size, cfg.trace_base_width
+    cx, cy = sx * g + shift[0], sy * g + shift[1]
+    n = max(1, cfg.trace_base_positions // 2)
+    offs = [0.0] if n == 1 else [i * (s - w) / (n - 1) for i in range(n)]
+    out = []
+    for o in offs:
+        out.append(((cx, cy + sy * o), (cx, cy + sy * (o + w))))          # edge facing the gap sideways
+        out.append(((cx + sx * o, cy), (cx + sx * (o + w), cy)))          # edge facing the gap up / down
+    return out
 
 
-def place_jj(
-    flake_vertices_um: list[Point],
-    config: JJConfig,
-    occupied: BaseGeometry,
-    chip_bounds: ChipBounds | None = None,
-    other_devices: BaseGeometry | None = None,
-) -> JJResult | None:
-    """Attempt a JJ device on one flake. Returns None (drop the flake for JJ
-    -- never partial geometry) if a rule or collision check fails.
-    other_devices: earlier JJ device areas, kept min_device_spacing away."""
+def _angle_ok(a: Point, b: Point, back: Point, base: tuple[Point, Point], min_deg: float) -> bool:
+    """The trace turns away from the part it leaves by at least min_deg: the
+    angle between `back` (from the joint into that part) and the trace
+    (joint middle -> base middle); 180 = straight on."""
+    mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+    dx = (base[0][0] + base[1][0]) / 2 - mx
+    dy = (base[0][1] + base[1][1]) / 2 - my
+    d = math.hypot(dx, dy)
+    if d < 1e-9:
+        return False
+    cos = (back[0] * dx + back[1] * dy) / (d * math.hypot(*back))
+    return math.degrees(math.acos(max(-1.0, min(1.0, cos)))) >= min_deg - 1e-9
+
+
+def _trace(a: Point, b: Point, back: Point, sx: int, sy: int, cfg: JJConfig, shift: Point,
+           own: BaseGeometry, others: BaseGeometry) -> tuple[Polygon | None, str]:
+    """The shortest trace from a part's end (a, b) to a base on pad (sx, sy)
+    that keeps min_trace_angle_deg, lies on none of its own net's shapes
+    (`own`, touching only) and keeps min_net_gap from the other nets
+    (`others`). (None, why) if there is none."""
+    best, best_len, why = None, math.inf, 'no base position on the pad works'
+    start_zone = LineString([a, b]).buffer(math.dist(a, b) + 0.5)
+    for p, q in _bases(sx, sy, cfg, shift):
+        if not _angle_ok(a, b, back, (p, q), cfg.min_trace_angle_deg):
+            why = f'turns more sharply than min_trace_angle_deg ({cfg.min_trace_angle_deg:g})'
+            continue
+        for poly in (Polygon([a, b, q, p]), Polygon([a, b, p, q])):
+            if not poly.is_valid or poly.area <= 0:
+                continue
+            if poly.length >= best_len:
+                continue
+            # The rules start some traces on a slant through the part's end, so
+            # a sliver at the start lies on the part: clip it. Anything of
+            # the trace on its own net farther out means it runs over them.
+            over = _polygons_of(poly.intersection(own))          # areas only, not touching lines
+            if over is not None and over.area > 1e-6 and not over.within(start_zone):
+                why = 'would run over its own contact or pad'
+                continue
+            clipped = _polygons_of(poly.difference(own)) if over is not None else poly
+            if clipped is None or clipped.geom_type != 'Polygon':
+                continue
+            if not others.is_empty and clipped.distance(others) < cfg.min_net_gap - 1e-9:
+                why = f'comes closer than min_net_gap ({cfg.min_net_gap:g}) to another net'
+                continue
+            best, best_len = clipped, poly.length
+    return best, ('' if best is not None else why)
+
+
+@dataclass
+class JJCore:
+    """Everything of one flake's JJ device that doesn't depend on where the
+    pad block sits, in the drawn frame (see the module docstring)."""
+    design: int
+    angle_deg: float
+    growth: float
+    direction: str
+    nets: dict[str, list[Polygon]]            # contacts, voltage trace, JJ lead (pads/traces come per layout)
+    links: dict[str, list[Polygon]]           # connectors (clipped to the solids)
+    ends: list[tuple[str, int, int, Point, Point, Point]]   # (net, pad sx, pad sy, a, b, back) per trace
+    jj: Polygon
+    inner_chip: Polygon
+    outer_chip: Polygon
+    shifts: list[Point]                        # pad block positions, the centred one first
+    to_chip: object = None                     # drawn frame -> chip
+
+
+def jj_core(flake_vertices_um: list[Point], config: JJConfig) -> JJCore | None:
+    """The flake part of a JJ device and its pad block positions, or None
+    (with a note) if the flake can't take one."""
     cfg = config
     if cfg.direction not in JJ_DIRECTIONS:
         raise ValueError(f"jj.direction must be one of {list(JJ_DIRECTIONS)}, got {cfg.direction!r}")
+    if not 0 < cfg.contact_growth_min <= cfg.contact_growth_max:
+        raise ValueError('jj.contact_growth_min must be > 0 and <= jj.contact_growth_max')
+    if cfg.jj_length_max < cfg.jj_length:
+        raise ValueError('jj.jj_length_max must be >= jj.jj_length')
     if 2 * cfg.pad_size + cfg.pad_spacing > cfg.device_area + 1e-9:
         note(f'JJ: device_area ({cfg.device_area:g}) cannot hold the pads (2 x pad_size + pad_spacing = '
              f'{2 * cfg.pad_size + cfg.pad_spacing:g})')
         return None
+    if cfg.trace_base_width > cfg.pad_size:
+        raise ValueError('jj.trace_base_width must be <= jj.pad_size')
     try:
         rect = largest_inscribed_rectangle(flake_vertices_um).with_long_axis_as('x')
     except ValueError:
@@ -307,40 +385,61 @@ def place_jj(
 
     inner_chip, outer_chip = Polygon(rect.corners()), Polygon(outer_rr.corners())
     inner, outer, fl = to_frame(inner_chip), to_frame(outer_chip), to_frame(flake)
-    theta = math.radians(abs(angle))
-    if not 0 < cfg.contact_growth_min <= cfg.contact_growth_max:
-        raise ValueError('jj.contact_growth_min must be > 0 and <= jj.contact_growth_max')
-    if cfg.jj_length_max < cfg.jj_length:
-        raise ValueError('jj.jj_length_max must be >= jj.jj_length')
     growth = growth_factor(cfg, design, max(rect.width, rect.height))
-    built = (_design1 if design == 1 else _design2)(scaled(cfg, growth), inner, outer, fl, rect.width, rect.height, theta)
+    built = (_design1 if design == 1 else _design2)(scaled(cfg, growth), inner, outer, fl, rect.width, rect.height,
+                                                    math.radians(abs(angle)))
     if built is None:
         return None
     nets, jj = built
-
-    # pads and traces, then the checks, all in the drawn frame
-    pads_frame: list[Polygon] = []
-    links: dict[str, list[Polygon]] = nets.pop('_links')
-    for net, sx, sy, ends in (('current', -1, 1, nets.pop('_current_end')),
-                              ('voltage', -1, -1, nets.pop('_voltage_end')),
-                              ('jj', 1, 1, nets.pop('_jj_upper_end')),
-                              ('jj', 1, -1, nets.pop('_jj_lower_end'))):
-        tr = _trace(*ends, sx, sy, cfg)
-        if tr is None:
-            note(f'JJ: the {net} trace to its pad crosses itself (the contact is too close to the pad corner)')
-            return None
-        pad = _pad(sx, sy, cfg)
-        nets[net].append(pad)
-        links[net].append(tr)
-        pads_frame.append(pad)
-    # No overlaps: the CAD writes overlapping shapes twice (a double layer).
-    # Each connector / trace loses what lies on the contact, voltage trace
-    # or pad it joins, so they meet edge to edge (at a pad, along the long
-    # side of the pad_corner_overlap triangle).
-    for net, extra in links.items():
+    links = nets.pop('_links')
+    ends = []
+    for net, sx, sy, key in (('current', -1, 1, '_current_end'), ('voltage', -1, -1, '_voltage_end'),
+                             ('jj', 1, 1, '_jj_upper_end'), ('jj', 1, -1, '_jj_lower_end')):
+        a, b, back = nets.pop(key)
+        ends.append((net, sx, sy, a, b, back))
+    for net, extra in links.items():          # connectors meet the contacts edge to edge
         solid = unary_union(nets[net])
-        nets[net] += [_polygons_of(link.difference(solid)) for link in extra]
-        nets[net] = [g for g in nets[net] if g is not None]
+        links[net] = [g for g in (_polygons_of(x.difference(solid)) for x in extra) if g is not None]
+
+    # Pad block positions: the flake must stay inside the gap between the 4
+    # pads; pad_shift_steps positions per axis over that range, the centred
+    # block first, then nearest the centre first.
+    g = cfg.pad_spacing / 2
+    fx0, fy0, fx1, fy1 = fl.bounds
+    rng = [(fx1 - g, fx0 + g), (fy1 - g, fy0 + g)]
+    if any(lo > hi + 1e-9 for lo, hi in rng):
+        note(f'JJ: the flake does not fit in the gap between the pads (pad_spacing {cfg.pad_spacing:g})')
+        return None
+    n = max(1, int(cfg.pad_shift_steps))
+    axes = [[(lo + hi) / 2] if n == 1 else [lo + i * (hi - lo) / (n - 1) for i in range(n)] for lo, hi in rng]
+    grid = sorted({(round(x, 6), round(y, 6)) for x in axes[0] for y in axes[1]},
+                  key=lambda s: (math.hypot(*s), s))
+    centred = (0.0, 0.0) if rng[0][0] <= 0 <= rng[0][1] and rng[1][0] <= 0 <= rng[1][1] else None
+    shifts = ([centred] if centred else []) + [s for s in grid if s != centred]
+    return JJCore(design=design, angle_deg=angle, growth=growth, direction=cfg.direction, nets=nets, links=links,
+                  ends=ends, jj=jj, inner_chip=inner_chip, outer_chip=outer_chip, shifts=shifts, to_chip=to_chip)
+
+
+def jj_layout(core: JJCore, k: int, config: JJConfig, occupied: BaseGeometry,
+              chip_bounds: ChipBounds | None = None, other_devices: BaseGeometry | None = None) -> JJResult | None:
+    """Layout k of a JJ core (pad block at core.shifts[k]) with its pads and
+    traces, checked; None (with a note) if it fails."""
+    cfg = config
+    shift = core.shifts[k]
+    nets = {name: list(shapes) for name, shapes in core.nets.items()}
+    pads = {}
+    for net, sx, sy, *_ in core.ends:
+        pads[(sx, sy)] = _pad(sx, sy, cfg, shift)
+        nets[net].append(pads[(sx, sy)])
+    for net, extra in core.links.items():
+        nets[net] += extra
+    # no two shapes of a net overlap (the CAD would write it twice)
+    for net, shapes in nets.items():
+        for i, a in enumerate(shapes):
+            for b in shapes[i + 1:]:
+                if a.intersection(b).area > 1e-6:
+                    note(f'JJ: the {net} pad overlaps the device (pad block too close to the flake side)')
+                    return None
     names = list(nets)
     for i, a in enumerate(names):
         for b in names[i + 1:]:
@@ -348,28 +447,74 @@ def place_jj(
             if gap < cfg.min_net_gap - 1e-9:
                 note(f'JJ: the {a} and {b} metal come {gap:.2f} um apart, closer than min_net_gap ({cfg.min_net_gap:g})')
                 return None
+    traces: dict[str, list[Polygon]] = {name: [] for name in nets}
+    for net, sx, sy, a, b, back in core.ends:
+        own = unary_union(nets[net] + traces[net])
+        others = unary_union([g for name in nets if name != net for g in nets[name] + traces[name]])
+        tr, why = _trace(a, b, back, sx, sy, cfg, shift, own, others)
+        if tr is None:
+            note(f'JJ: no trace from the {net} part to its pad: {why}')
+            return None
+        traces[net].append(tr)
+    for net in nets:
+        nets[net] += traces[net]
     half = cfg.device_area / 2
-    area_frame = box(-half, -half, half, half)
+    area_frame = box(shift[0] - half, shift[1] - half, shift[0] + half, shift[1] + half)
     if any(not _inside(p, area_frame) for shapes in nets.values() for p in shapes):
         note(f'JJ: the device does not fit in device_area ({cfg.device_area:g} um square): flake too large')
         return None
 
-    shapes = {k: [to_chip(p) for p in v] for k, v in nets.items()}
+    to_chip = core.to_chip
+    shapes = {name: [to_chip(p) for p in v] for name, v in nets.items()}
     device_area = to_chip(area_frame)
     if not within_bounds(device_area, chip_bounds):
         note('JJ: the device area is too close to the chip edge (chip_border_margin_um)')
         return None
     metal = [p for v in shapes.values() for p in v]
     if any(collides(p, occupied) for p in metal):
-        note('JJ: the device overlaps another flake or something already placed')
+        note('JJ: the device overlaps something already placed')
         return None
     if other_devices is not None and not other_devices.is_empty \
             and device_area.distance(other_devices) < cfg.min_device_spacing - 1e-9:
         note(f'JJ: closer than min_device_spacing ({cfg.min_device_spacing:g} um) to another JJ device')
         return None
-    return JJResult(design=design, angle_deg=angle, direction=cfg.direction, shapes=shapes,
-                    device_area=device_area, inner_rect=inner_chip, outer_rect=outer_chip, jj=to_chip(jj),
-                    pads=[to_chip(p) for p in pads_frame], device_spacing=cfg.min_device_spacing, growth=growth)
+    pad_chip = [to_chip(pads[(sx, sy)]) for _, sx, sy, *_ in core.ends]
+    return JJResult(design=core.design, angle_deg=core.angle_deg, direction=core.direction, shapes=shapes,
+                    device_area=device_area, inner_rect=core.inner_chip, outer_rect=core.outer_chip,
+                    jj=to_chip(core.jj), pads=pad_chip, device_spacing=cfg.min_device_spacing, growth=core.growth,
+                    layout=k, shift_um=shift)
+
+
+def place_jj(
+    flake_vertices_um: list[Point],
+    config: JJConfig,
+    occupied: BaseGeometry,
+    chip_bounds: ChipBounds | None = None,
+    other_devices: BaseGeometry | None = None,
+    layout: int | None = None,
+    core: JJCore | None = None,
+) -> JJResult | None:
+    """Attempt a JJ device on one flake. Returns None (drop the flake for JJ
+    -- never partial geometry) if a rule or collision check fails.
+    other_devices: earlier JJ device areas, kept min_device_spacing away.
+    layout: one pad block position (index into jj_core(...).shifts); None =
+    try them in order (centred first) and take the first that works."""
+    core = core or jj_core(flake_vertices_um, config)
+    if core is None:
+        return None
+    if layout is not None:
+        return jj_layout(core, layout, config, occupied, chip_bounds, other_devices)
+    first: list[str] = []
+    with collect_failures() as reasons:
+        for k in range(len(core.shifts)):
+            res = jj_layout(core, k, config, occupied, chip_bounds, other_devices)
+            if res is not None:
+                return res
+            if k == 0:
+                first = list(reasons)
+    note(f'JJ: none of the {len(core.shifts)} pad block positions works'
+         + (f' (centred: {first[0].removeprefix("JJ: ")})' if first else ''))
+    return None
 
 
 def _design1(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry, length: float, width: float,
@@ -417,7 +562,8 @@ def _design1(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry,
     a0, a1, b0, b1 = cfg.d1_voltage_connector_offsets
     connector = Polygon([(vx1, vy1), (tx0 + cfg.voltage_trace_width, ty1), (tx0 + b0, ty1 + b1), (vx1 + a0, vy0 + a1)])
     return _finish(cfg, current, voltage, vtrace, connector, jj,
-                   current_end=((cx0, cy0), (cx0 + cfg.d1_current_trace_offset[0], cy1 + cfg.d1_current_trace_offset[1])))
+                   current_end=((cx0, cy0), (cx0 + cfg.d1_current_trace_offset[0], cy1 + cfg.d1_current_trace_offset[1]),
+                                (1.0, 0.0)))
 
 
 def _design2(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry, length: float, width: float,
@@ -469,7 +615,8 @@ def _design2(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry,
     vtrace = box(tx0, ty1 - cfg.voltage_trace_length, tx0 + cfg.voltage_trace_width, ty1)
     b0, b1 = cfg.d2_voltage_connector_offset
     connector = Polygon([at(va0, vb0), corner, (tx0 + cfg.voltage_trace_width, ty1), (tx0 + b0, ty1 + b1)])
-    return _finish(cfg, current, voltage, vtrace, connector, jj, current_end=(at(ca0, cb1), at(ca1, cb1)))
+    return _finish(cfg, current, voltage, vtrace, connector, jj,
+                   current_end=(at(ca0, cb1), at(ca1, cb1), (-v[0], -v[1])))
 
 
 def _finish(cfg: JJConfig, current: Polygon, voltage: Polygon, vtrace: Polygon, connector: Polygon, jj: Polygon,
@@ -486,8 +633,8 @@ def _finish(cfg: JJConfig, current: Polygon, voltage: Polygon, vtrace: Polygon, 
         'jj': [lead],
         '_links': {'current': [], 'voltage': [connector], 'jj': []},
         '_current_end': current_end,
-        '_voltage_end': ((tx1, ty0), (tx0 + e0, ty0 + e1)),
-        '_jj_upper_end': ((bx0, by1), (bx1, by1)),
-        '_jj_lower_end': ((bx0, by0), (bx1, by0)),
+        '_voltage_end': ((tx1, ty0), (tx0 + e0, ty0 + e1), (0.0, 1.0)),
+        '_jj_upper_end': ((bx0, by1), (bx1, by1), (0.0, -1.0)),
+        '_jj_lower_end': ((bx0, by0), (bx1, by0), (0.0, 1.0)),
     }
     return nets, jj
