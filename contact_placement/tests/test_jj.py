@@ -258,6 +258,30 @@ class TestRotationsAndDirections(unittest.TestCase):
                 ContactPlacementConfig.load(p)
 
 
+class TestJJEnd(unittest.TestCase):
+    def test_slanted_end(self):
+        """The JJ end slants (like BE's flake): the enclosing rectangle's edge
+        is past the flake in every row but the top, so only 'flake_edge' finds
+        room for the JJ."""
+        verts = [(-9, -5), (5, -5), (10, 5), (-9, 5)]
+        res = place_jj(verts, JJConfig(), EMPTY)
+        self.assertIsNotNone(res)
+        flake = Polygon(verts)
+        self.assertTrue(flake.buffer(1e-6).contains(res.jj))
+        exit_x = flake.intersection(box(-50, res.jj.bounds[1], 50, res.jj.bounds[3])).bounds[2]
+        self.assertLess(exit_x - res.jj.bounds[2], 0.5 + 0.3)            # ends ~ half a neck before the flake's edge
+        with collect_failures() as why:
+            self.assertIsNone(place_jj(verts, JJConfig(jj_end_at='outer_rectangle'), EMPTY))
+        self.assertTrue(any('not entirely on the flake' in w for w in why), why)
+
+    def test_bad_value_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'c.json'
+            p.write_text(json.dumps({'jj': {'jj_end_at': 'somewhere'}}))
+            with self.assertRaises(ValueError):
+                ContactPlacementConfig.load(p)
+
+
 class TestChecks(unittest.TestCase):
     def test_obstacle_and_bounds(self):
         verts = rect(10, 6, 90)

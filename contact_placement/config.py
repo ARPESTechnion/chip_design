@@ -468,8 +468,16 @@ class JJConfig:
     narrow_neck_length: float = 1.0
     narrow_neck_width: float = 0.4
     """Narrow neck: narrow_neck_length long including the JJ taper,
-    narrow_neck_width wide ("0.4 um (Max)"). The outer rectangle's edge is at
+    narrow_neck_width wide ("0.4 um (Max)"). The edge set by jj_end_at is at
     the middle of its length, which fixes where the JJ ends."""
+
+    jj_end_at: str = 'flake_edge'
+    """Which edge crosses the middle of the narrow neck (fixing where the JJ
+    ends): 'flake_edge' = where the flake itself ends in the JJ's row;
+    'outer_rectangle' = the edge of the smallest rectangle enclosing the
+    flake, as the rules word it. On a real flake that rectangle touches the
+    flake at only a point or two, so with 'outer_rectangle' the JJ usually
+    hangs off the flake and almost no real flake fits."""
 
     wide_neck_taper_length: float = 0.6
     wide_neck_width: float = 1.0
@@ -726,6 +734,8 @@ class ContactPlacementConfig:
             data['jj'] = JJConfig(**{k: v for k, v in data['jj'].items() if not k.startswith('_')})
             if data['jj'].direction not in JJ_DIRECTIONS:
                 raise ValueError(f"jj.direction must be one of {list(JJ_DIRECTIONS)}, got {data['jj'].direction!r}")
+            if data['jj'].jj_end_at not in ('flake_edge', 'outer_rectangle'):
+                raise ValueError(f"jj.jj_end_at must be 'flake_edge' or 'outer_rectangle', got {data['jj'].jj_end_at!r}")
             if str(data['jj'].design) not in ('auto', '1', '2'):
                 raise ValueError(f"jj.design must be 'auto', '1' or '2', got {data['jj'].design!r}")
         if 'search' in data:

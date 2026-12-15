@@ -151,6 +151,7 @@ FIELD_META: dict[str, dict] = {
     'contacts.hall.voltage_arm_start_width': {'advanced': False},
     'contacts.jj.direction': {'advanced': False, 'choices': ['left_to_right', 'down_to_up', 'right_to_left', 'up_to_down']},
     'contacts.jj.design': {'advanced': False, 'choices': ['auto', '1', '2']},
+    'contacts.jj.jj_end_at': {'advanced': False, 'choices': ['flake_edge', 'outer_rectangle']},
     'contacts.jj.pad_size': {'advanced': False},
     'contacts.jj.pad_spacing': {'advanced': False},
     'contacts.jj.device_area': {'advanced': False},

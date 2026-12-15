@@ -40,8 +40,9 @@ contact_growth_max -- keeping the drawing's proportions. Across it the
 contacts span the flake plus the rules' overhangs. The JJ is as long as fits
 on the flake, jj_length .. jj_length_max.
 
-Both: the JJ ends half a narrow neck before the outer rectangle (smallest
-rectangle enclosing the flake), so the outer rectangle's edge crosses the
+Both: the JJ ends half a narrow neck before the flake's own edge in its row
+(jj_end_at='flake_edge', default) or the outer rectangle (smallest rectangle
+enclosing the flake, jj_end_at='outer_rectangle'), so that edge crosses the
 middle of the narrow neck; it must lie on the flake. The voltage trace,
 connectors and traces join at the corners the rules give; the voltage and
 current traces go to the two pads on the no-JJ side (current to the upper
@@ -182,9 +183,9 @@ def _jj_at(yc: float, cfg: JJConfig, inner: Polygon, outer: Polygon, flake: Base
            sides: list[LineString], voltage: BaseGeometry | None = None) -> tuple[Polygon | None, str]:
     """The longest JJ (jj_length .. jj_length_max) centred at height yc, or
     (None, why not even jj_length fits)."""
-    xe = _right_exit(outer, yc)
+    xe = _right_exit(flake if cfg.jj_end_at == 'flake_edge' else outer, yc)
     if xe is None:
-        return None, 'outside the outer rectangle'
+        return None, 'outside the flake' if cfg.jj_end_at == 'flake_edge' else 'outside the outer rectangle'
     x_end = xe - cfg.narrow_neck_length / 2
 
     def check(length: float) -> tuple[Polygon | None, str]:

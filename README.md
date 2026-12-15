@@ -645,8 +645,15 @@ rule value is a field of the `jj` block, and its help text quotes the rule.
 Two rectangles position everything. The **inner rectangle** is the largest
 rectangle inside the flake (Hall's flake box); the contacts overlap it and
 the JJ keeps `min_jj_side_distance` (0.5 µm) from its sides. The **outer
-rectangle** is the smallest rectangle enclosing the flake; its edge crosses
-the middle of the narrow neck, which fixes where the JJ ends.
+rectangle** is the smallest rectangle enclosing the flake (drawn in the
+preview for reference).
+
+The JJ ends half a narrow neck before the flake's own edge in the JJ's row
+(`jj_end_at`: `"flake_edge"`, default), so the neck's middle is where the
+flake ends. `"outer_rectangle"` uses the outer rectangle's edge instead, as
+the rules word it. A real flake touches that rectangle at only a point or
+two, so the JJ then hangs off the flake: on JJ0001 UL only 5 of 44 flakes
+fit, and BE's flake did not.
 
 | Field | Options (default first) | Meaning |
 |---|---|---|
