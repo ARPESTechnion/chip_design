@@ -29,7 +29,7 @@ from contact_placement.cif_export import write_placement_cif  # noqa: E402
 from contact_placement.config import ContactPlacementConfig, JJConfig  # noqa: E402
 from contact_placement.diagnostics import collect_failures  # noqa: E402
 from contact_placement.jj import design_and_angle, place_jj  # noqa: E402
-from contact_placement.layout import FlakeCandidate, place_candidates  # noqa: E402
+from contact_placement.layout import FlakeCandidate, place_candidates, placement_shapes  # noqa: E402
 
 EMPTY = GeometryCollection()
 
@@ -126,7 +126,7 @@ class TestNoOverlaps(unittest.TestCase):
         """The CAD would write an overlap twice: every pair of shapes may only touch."""
         for verts in (rect(10, 6, 90), rect(10, 6, 120), rect(10, 6, 60), rect(12.5, 5), rect(12.5, 5, 35)):
             res = place_jj(verts, JJConfig(), EMPTY)
-            metal = res.metal
+            metal = [g for parts in res.shapes.values() for g in parts]  # the pieces, before merging
             for i, a in enumerate(metal):
                 for b in metal[i + 1:]:
                     self.assertLess(a.intersection(b).area, 1e-6)
@@ -339,6 +339,19 @@ class TestBlockingRectangleRules(unittest.TestCase):
         self.assertEqual(JJConfig().wide_neck_length, 8.4)
 
 
+class TestMergedNets(unittest.TestCase):
+    def test_each_net_is_one_polygon(self):
+        for design, verts in (('1', rect(10, 6, 90)), ('2', rect(12.5, 5)), ('auto', rect(14, 12, 37))):
+            res = place_jj(verts, JJConfig(design=design), EMPTY)
+            metal = res.metal
+            self.assertEqual(len(metal), 3)                                  # current, voltage, jj
+            for net, poly in zip(res.shapes, metal):
+                self.assertEqual(poly.geom_type, 'Polygon', net)
+                self.assertEqual(len(poly.interiors), 0, net)
+                self.assertAlmostEqual(poly.area, sum(p.area for p in res.shapes[net]), places=6)
+            self.assertEqual(placement_shapes('jj', res)['external'], metal)
+
+
 class TestMovablePads(unittest.TestCase):
     def test_layouts_keep_the_rules(self):
         from contact_placement.jj import jj_core, jj_layout
@@ -356,7 +369,7 @@ class TestMovablePads(unittest.TestCase):
                 gap = box(*res.pads[0].bounds).union(box(*res.pads[3].bounds)).envelope
                 inner_gap = gap.buffer(-200, join_style=2)                 # the 200 x 200 gap between the pads
                 self.assertTrue(inner_gap.buffer(1e-6).contains(Polygon(verts)), k)
-                metal = res.metal
+                metal = [g for parts in res.shapes.values() for g in parts]  # the pieces
                 for i, a in enumerate(metal):                               # still no overlaps
                     for b in metal[i + 1:]:
                         self.assertLess(a.intersection(b).area, 1e-6)

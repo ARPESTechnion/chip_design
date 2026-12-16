@@ -105,7 +105,7 @@ class TestJJPreview(unittest.TestCase):
         self.assertEqual(p.layers['cut'], [])
         self.assertEqual(p.layers['internal'], [])
         self.assertEqual(len(p.layers['guide']), 2)                 # inner + outer rectangle
-        self.assertGreaterEqual(len(p.layers['external']), 13)
+        self.assertEqual(len(p.layers['external']), 3)                # one merged polygon per net
         self.assertIn('Design 1', p.notes[0])
         self.assertTrue(any('num_jjs_to_try = 0' in n for n in p.notes))
         # the Device zoom fits the contacts on the flake, not the 600 um pads

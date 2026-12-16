@@ -128,8 +128,24 @@ class JJResult:
 
     @property
     def metal(self) -> list[Polygon]:
-        """Every shape of the device (all on layer_external)."""
-        return [g for shapes in self.shapes.values() for g in shapes]
+        """The device's metal as written (all on layer_external): one polygon
+        per net -- each net's pieces (contact, traces, pad) merged, which the
+        fabrication prefers to touching pieces. `shapes` keeps the pieces."""
+        return [g for shapes in self.shapes.values() for g in merge_net(shapes)]
+
+
+def merge_net(parts: list[Polygon]) -> list[Polygon]:
+    """One net's touching pieces as a single polygon. The pieces meet edge to
+    edge, so their union is exact; a floating-point hairline between two of
+    them is closed with a 1 nm snap. Collinear vertices are dropped. If they
+    still don't form one polygon (not expected: every piece is traced to its
+    pad), the pieces are returned as they are."""
+    merged = unary_union(parts)
+    if merged.geom_type != 'Polygon':
+        merged = merged.buffer(1e-3, join_style=2).buffer(-1e-3, join_style=2)
+    if merged.geom_type != 'Polygon':
+        return list(parts)
+    return [merged.simplify(0)]
 
 
 def _polygons_of(g: BaseGeometry) -> BaseGeometry | None:

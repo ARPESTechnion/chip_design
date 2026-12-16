@@ -672,6 +672,9 @@ fit, and BE's flake did not.
   the JJ is shortened, down to `jj_length`, to keep it.
 - **Wide neck** 8.4 µm (`wide_neck_length`; the rules document's 4.4 was a
   mistake).
+- **One polygon per arm.** Each net (current, voltage, JJ) is written to the
+  CIF as a single polygon: its contact, traces and pads are placed and
+  checked as separate pieces, then merged on export, as fabrication prefers.
 - **Design 2** (long side along the JJ direction). The contacts turn with
   the flake: the current contact across its far end, the voltage contact
   2 µm further in. The JJ stays along the JJ direction, at the JJ end.
