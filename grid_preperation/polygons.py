@@ -1,21 +1,17 @@
 """
 Whole-image polygon extraction for CIF export.
 
-Exports EVERY non-background region in the image — flakes, debris, and the
-calibration markers/scaling marks themselves — not just orange-flake-colored
-regions above a quality bar. Background/foreground is separated by edge
-detection (see _edge_foreground_mask), not color: the substrate has a real
-lighting vignette/gradient across the frame, which confused every color-based
-approach tried before this (a fixed HSV threshold, k-means color clustering
-with various background-class rules) into treating part of the substrate as
-foreground. Edge detection sidesteps this entirely — a slow spatial gradient
-has near-zero *local* gradient, so it's invisible to an edge detector, while
-real content (flakes, markers, debris) has sharp edges against the substrate
-regardless of the substrate's absolute brightness at that point in the frame.
-Canny (not a plain Sobel/gradient-magnitude threshold, which was tried and
-picked up substrate texture noise as "edges" almost everywhere) finds edges,
-closing bridges small gaps into closed loops, and contours of those closed
-loops are filled to get solid regions — those pixels are what gets exported.
+Exports EVERY region of a model-selected colour cluster -- flakes, debris,
+and the calibration markers/scaling marks themselves -- not just orange-
+flake-colored regions above a quality bar. The outlines are taken straight
+from the selected clusters' masks (channel_selection.ChannelSelection:
+channels + selected_channels): a pixel is foreground exactly when it belongs
+to a selected cluster, and each connected region's outer contour is one
+polygon. No edge detection: a grayscale edge detector missed whole selected
+clusters whose brightness matched the substrate's while their colour did not
+(blue flakes on purple SiO2, JJ0001 LR/AH -- user decision 2026-12-16). The
+substrate's lighting gradient is already handled upstream, by the clustering
+and the model's choice of clusters.
 
 Each exported polygon is colored by its source channels_model cluster's own
 real measured color (see channel_selection.py / matlab_clustering.py) — the
@@ -26,7 +22,7 @@ measured mean color" would just be a noisier re-derivation of the same
 value (blurred slightly by the Gaussian blur / Canny-close step at contour
 edges). Falls back to a real measured mean color only if a contour
 happens to have no overlap with any cluster mask at all (shouldn't normally
-happen since Canny only fires at cluster-vs-background boundaries).
+happen: every contour is drawn from cluster masks).
 
 color_fraction/texture/isolation scoring (same formula as flake_detection,
 for comparability) is still computed and attached to each polygon, but only
@@ -69,30 +65,11 @@ docstring. 1px is plenty to kill the CAD-viewer hairline-seam artifact
 next to real flake feature sizes."""
 
 
-def _edge_foreground_mask(
-    image_bgr: np.ndarray,
-    blur_kernel: int,
-    canny_low: float,
-    canny_high: float,
-    close_kernel: int,
-    close_iterations: int,
-) -> np.ndarray:
-    """
-    Edge-detect the image (Canny, immune to the substrate's slow lighting
-    gradient since that has near-zero local gradient), close small gaps so
-    real-content edges form closed loops, then fill the enclosed contours —
-    those filled pixels are the foreground mask.
-    """
-    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (blur_kernel, blur_kernel), 0)
-    edges = cv2.Canny(blurred, canny_low, canny_high)
-
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_kernel, close_kernel))
-    closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=close_iterations)
-
-    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    mask = np.zeros_like(closed)
-    cv2.drawContours(mask, contours, -1, 255, thickness=cv2.FILLED)
+def _selected_foreground_mask(channels: np.ndarray, selected: list[int]) -> np.ndarray:
+    """Foreground = every pixel of a model-selected cluster (1-indexed), 255/0."""
+    mask = np.zeros(channels.shape[:2], dtype=np.uint8)
+    for k in selected:
+        mask[channels[..., k - 1] > 0] = 255
     return mask
 
 
@@ -200,21 +177,21 @@ def extract_polygons(
     detection: DetectionConfig,
     channels: np.ndarray,
     palette: np.ndarray,
+    selected: list[int],
 ) -> list[Polygon]:
     """
     Extract every non-background region in the whole image scoring at least
     config.min_flake_score (default 0.0 -- everything) as one or more
     CIF-ready polygons (vertex-limited, transformed to absolute um).
 
-    channels/palette: the same cluster masks + measured cluster colors used
-    to build image_bgr (see channel_selection.ChannelSelection) -- each
+    channels/palette/selected: the cluster masks, measured cluster colors and
+    model-selected clusters (1-indexed) used to build image_bgr (see
+    channel_selection.ChannelSelection). The outlines are the selected
+    clusters' regions; each
     polygon is colored by its dominant source cluster's real palette entry,
     not a re-measured pixel mean (see module docstring).
     """
-    foreground_mask = _edge_foreground_mask(
-        image_bgr, config.edge_blur_kernel, config.edge_canny_low, config.edge_canny_high,
-        config.edge_close_kernel, config.edge_close_iterations,
-    )
+    foreground_mask = _selected_foreground_mask(channels, selected)
     # Still built for isolation scoring (matches flake_detection's own
     # neighbor-coverage semantics) and for target_color_mask below.
     candidate_mask = _build_candidate_mask(image_bgr, detection)
@@ -253,6 +230,12 @@ def extract_polygons(
             mean_bgr = cv2.mean(image_bgr, mask=contour_mask)[:3]
             mean_rgb = (round(mean_bgr[2]), round(mean_bgr[1]), round(mean_bgr[0]))
 
+        if config.polygon_simplify_px > 0:
+            # cluster masks give pixel-exact, staircase outlines: drop the
+            # staircase so a flake stays under max_vertex_n (one polygon)
+            simplified = cv2.approxPolyDP(contour, config.polygon_simplify_px, True)
+            if len(simplified) >= 3:
+                contour = simplified
         for piece in _split_contour(contour, config.max_vertex_n):
             pts_px = piece.reshape(-1, 2)
             if len(pts_px) < 3:

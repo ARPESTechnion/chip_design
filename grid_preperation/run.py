@@ -212,6 +212,7 @@ def _finish_image(
     chan_sel = stage.chan_sel
     polys = polygons.extract_polygons(
         chan_sel.reconstructed_bgr, cal, config, detection, chan_sel.channels, chan_sel.palette,
+        chan_sel.selected_channels,
     )
     cif_path = cif_dir / f"{img_path.stem}.cif"
     cif_io.write_cif(polys, cif_path, palette)

@@ -21,6 +21,14 @@ except ImportError:
     from flake_detection.config import DetectionConfig
 
 
+RETIRED_KEYS = frozenset({
+    # polygon outlines used to come from grayscale edge detection; they are
+    # now the model-selected clusters' own masks (polygons.py, 2026-12-16).
+    # Older config files still carry these: ignored on load.
+    'edge_blur_kernel', 'edge_canny_low', 'edge_canny_high', 'edge_close_kernel', 'edge_close_iterations',
+})
+
+
 @dataclass
 class CifExportConfig:
     """
@@ -511,35 +519,12 @@ class CifExportConfig:
     # Polygon export                                                       #
     # ------------------------------------------------------------------ #
 
-    edge_blur_kernel: int = 5
-    """
-    Gaussian blur kernel (odd, px) applied before edge detection (see
-    polygons._edge_foreground_mask) — denoise so fine sensor/substrate
-    texture doesn't itself register as edges.
-    """
-
-    edge_canny_low: float = 30.0
-    edge_canny_high: float = 90.0
-    """
-    Canny edge detector thresholds. Canny (not a plain Sobel/gradient-
-    magnitude threshold, which was tried and picked up substrate texture as
-    edges almost everywhere) is used specifically because its hysteresis
-    thresholding suppresses weak/noisy edges while keeping strong,
-    connected ones — real content boundaries survive, substrate texture
-    mostly doesn't. Foreground/background here is decided by edges, not
-    color, so it's immune to the substrate's lighting gradient (which has
-    near-zero *local* gradient even though its absolute color varies a lot
-    across the frame — this is what every earlier color-based approach,
-    fixed HSV threshold and k-means clustering alike, got tripped up by).
-    """
-
-    edge_close_kernel: int = 5
-    edge_close_iterations: int = 2
-    """
-    Morphological closing (kernel px, iterations) applied to the Canny edge
-    map before contour-finding, to bridge small gaps so real content's edges
-    form closed loops that can be filled into solid regions.
-    """
+    polygon_simplify_px: float = 0.7
+    """Each outline is simplified (Douglas-Peucker) to within this many
+    pixels before export. The outlines come from the selected clusters'
+    masks and follow every pixel step; 0.7 px removes the staircase (a
+    177-vertex flake becomes 71) so flakes stay under max_vertex_n instead
+    of being cut into pieces. 0 = off."""
 
     gds_min_area: int = 500
     """Minimum contour area (px) to export as a polygon. Defaults to match
@@ -627,7 +612,7 @@ class CifExportConfig:
         """Load config from a JSON file. Keys prefixed with '_' are comments."""
         with open(path) as f:
             data = json.load(f)
-        data = {k: v for k, v in data.items() if not k.startswith('_')}
+        data = {k: v for k, v in data.items() if not k.startswith('_') and k not in RETIRED_KEYS}
         cfg = cls(**data)
         cfg.grid_vectors()   # a malformed grid fails here, with the file named by the caller
         return cfg
