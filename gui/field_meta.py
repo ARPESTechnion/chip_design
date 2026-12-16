@@ -199,6 +199,7 @@ FIELD_META: dict[str, dict] = {
     'contacts.jj.d1_current_out_no_jj_side': {'advanced': False},
     'contacts.jj.d1_current_trace_offset': {'advanced': False},
     'contacts.jj.d2_current_out': {'advanced': False},
+    'contacts.jj.current_jj_area_ratio_min': {'advanced': False},
     'contacts.jj.d1_reference_long_side': {'advanced': False},
     'contacts.jj.d2_reference_long_side': {'advanced': False},
     'contacts.jj.contact_growth_min': {'advanced': False},

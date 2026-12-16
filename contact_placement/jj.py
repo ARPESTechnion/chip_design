@@ -189,13 +189,16 @@ def _parallel_sides(inner: Polygon, design: int) -> list[LineString]:
 
 
 def _jj_at(yc: float, cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry,
-           sides: list[LineString], voltage: BaseGeometry | None = None) -> tuple[Polygon | None, str]:
+           sides: list[LineString], voltage: BaseGeometry | None = None,
+           current: BaseGeometry | None = None) -> tuple[Polygon | None, str]:
     """The longest JJ (jj_length .. jj_length_max) centred at height yc, or
     (None, why not even jj_length fits)."""
     xe = _right_exit(flake if cfg.jj_end_at == 'flake_edge' else outer, yc)
     if xe is None:
         return None, 'outside the flake' if cfg.jj_end_at == 'flake_edge' else 'outside the outer rectangle'
     x_end = xe - cfg.narrow_neck_length / 2
+    current_area = (current.intersection(outer).area
+                    if current is not None and cfg.current_jj_area_ratio_min > 0 else None)
 
     def check(length: float) -> tuple[Polygon | None, str]:
         jj = box(x_end - length, yc - cfg.jj_width / 2, x_end, yc + cfg.jj_width / 2)
@@ -208,6 +211,9 @@ def _jj_at(yc: float, cfg: JJConfig, inner: Polygon, outer: Polygon, flake: Base
             return None, f'closer than min_jj_side_distance ({cfg.min_jj_side_distance:g}) to an inner rectangle side'
         if voltage is not None and jj.distance(voltage) < cfg.min_jj_voltage_distance - 1e-9:
             return None, f'closer than min_jj_voltage_distance ({cfg.min_jj_voltage_distance:g}) to the voltage contact'
+        if current_area is not None and jj.intersection(outer).area * cfg.current_jj_area_ratio_min >= current_area - 1e-9:
+            return None, ("its area inside the blocking rectangle is not smaller than the current contact's "
+                          f'(current_jj_area_ratio_min {cfg.current_jj_area_ratio_min:g})')
         return jj, ''
 
     best, why = check(cfg.jj_length)
@@ -524,18 +530,21 @@ def _design1(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry,
     ix0, iy0, ix1, iy1 = inner.bounds
     c_top = iy0 + cfg.current_overlap
     c_bot = c_top - cfg.current_width
-    ext = _band(inner, c_bot, c_top)
-    if ext is None:
+    if _band(inner, c_bot, c_top) is None:
         note('JJ (design 1): no room for the current contact')
         return None
+    # Overhangs are measured from the blocking (outer) rectangle's full extent
+    # across, so the contacts keep the drawings' relation (the voltage contact
+    # reaches 2 um past the current contact on the JJ side) on a tilted flake.
+    ext = (outer.bounds[0], outer.bounds[2])
     current = box(ext[0] - cfg.d1_current_out_no_jj_side, c_bot, ext[1] + cfg.d1_current_out_jj_side, c_top)
     v_bot = c_top + cfg.min_voltage_current_distance
     v_top = v_bot + cfg.voltage_width
-    ext = _band(inner, v_bot, v_top)
-    if ext is None or v_top > iy1:
+    if _band(inner, v_bot, v_top) is None or v_top > iy1:
         note('JJ (design 1): the inner rectangle is too short for the current contact, the voltage contact '
              '(min_voltage_current_distance, voltage_width) and the JJ')
         return None
+    ext = (outer.bounds[0], outer.bounds[2])
     voltage = box(ext[0] - cfg.d1_voltage_out_no_jj_side, v_bot, ext[1] + cfg.d1_voltage_out_jj_side, v_top)
 
     # the JJ: as high as the rules allow, above the voltage contact
@@ -544,7 +553,7 @@ def _design1(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry,
     yc, lowest = iy1 - cfg.min_jj_side_distance - hw, v_top + cfg.min_jj_voltage_distance + hw
     jj, first_why = None, 'the inner rectangle is too short'
     while yc >= lowest - 1e-9:
-        jj, why = _jj_at(yc, cfg, inner, outer, flake, sides, voltage)
+        jj, why = _jj_at(yc, cfg, inner, outer, flake, sides, voltage, current)
         if jj is not None:
             break
         if yc == iy1 - cfg.min_jj_side_distance - hw:
@@ -600,7 +609,7 @@ def _design2(cfg: JJConfig, inner: Polygon, outer: Polygon, flake: BaseGeometry,
                      key=lambda y: abs(y - mid))
     jj, first_why = None, 'the inner rectangle is too narrow'
     for k, yc in enumerate(heights):
-        jj, why = _jj_at(yc, cfg, inner, outer, flake, sides, voltage)
+        jj, why = _jj_at(yc, cfg, inner, outer, flake, sides, voltage, current)
         if k == 0:
             first_why = why
         if jj is not None:

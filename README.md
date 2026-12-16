@@ -662,8 +662,16 @@ fit, and BE's flake did not.
 
 - **Design 1** (long side across the JJ direction). The current and voltage
   contacts are strips across the flake that keep their direction at any
-  angle. The current contact overlaps the lowest 2 µm; the voltage contact
-  sits 2 µm above it; the JJ is as high as the rules allow.
+  angle. The current contact overlaps the inner rectangle's lowest 2 µm; the
+  voltage contact sits 2 µm above it; the JJ is as high as the rules allow.
+  Their overhangs are measured from the blocking (outer) rectangle's full
+  extent across: current 2 µm (JJ side) / 10 µm (other side), voltage 4 µm /
+  2 µm. (Design 2's still come from the inner rectangle, as its rules say.)
+- **Current vs JJ area.** The current contact's area inside the blocking
+  rectangle must be bigger than the JJ's (`current_jj_area_ratio_min` 1.0);
+  the JJ is shortened, down to `jj_length`, to keep it.
+- **Wide neck** 8.4 µm (`wide_neck_length`; the rules document's 4.4 was a
+  mistake).
 - **Design 2** (long side along the JJ direction). The contacts turn with
   the flake: the current contact across its far end, the voltage contact
   2 µm further in. The JJ stays along the JJ direction, at the JJ end.

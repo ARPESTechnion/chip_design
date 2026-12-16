@@ -74,16 +74,17 @@ class TestDesign1(unittest.TestCase):
 
     def test_contacts_follow_the_rules(self):
         inner = self.res.inner_rect.bounds
+        outer = self.res.outer_rect.bounds                                   # overhangs: from the blocking rectangle
         current = self.res.shapes['current'][0].bounds
         voltage = self.res.shapes['voltage'][0].bounds
         self.assertAlmostEqual(current[3] - current[1], 5.0)                 # current width
         self.assertAlmostEqual(current[3] - inner[1], 2.0)                   # overlap
-        self.assertAlmostEqual(inner[0] - current[0], 10.0)                  # out, no-JJ side
-        self.assertAlmostEqual(current[2] - inner[2], 2.0)                   # out, JJ side
+        self.assertAlmostEqual(outer[0] - current[0], 10.0)                  # out, no-JJ side
+        self.assertAlmostEqual(current[2] - outer[2], 2.0)                   # out, JJ side
         self.assertAlmostEqual(voltage[3] - voltage[1], 2.0)                 # voltage width
         self.assertAlmostEqual(voltage[1] - current[3], 2.0)                 # voltage to current
-        self.assertAlmostEqual(inner[0] - voltage[0], 2.0)
-        self.assertAlmostEqual(voltage[2] - inner[2], 4.0)
+        self.assertAlmostEqual(outer[0] - voltage[0], 2.0)
+        self.assertAlmostEqual(voltage[2] - outer[2], 4.0)
 
     def test_jj(self):
         jj, inner, outer = self.res.jj.bounds, self.res.inner_rect.bounds, self.res.outer_rect.bounds
@@ -145,17 +146,17 @@ class TestGrowth(unittest.TestCase):
         narrow, wide = (place_jj(rect(14, w, 90), JJConfig(), EMPTY) for w in (6, 12))
         self.assertEqual(narrow.growth, wide.growth)
         for res, w in ((narrow, 6), (wide, 12)):
-            inner = res.inner_rect.bounds
+            inner, outer = res.inner_rect.bounds, res.outer_rect.bounds
             c = res.shapes['current'][0].bounds
-            self.assertAlmostEqual(inner[0] - c[0], 10.0)                    # overhangs as in the rules
-            self.assertAlmostEqual(c[2] - inner[2], 2.0)
+            self.assertAlmostEqual(outer[0] - c[0], 10.0)                    # overhangs as in the rules
+            self.assertAlmostEqual(c[2] - outer[2], 2.0)
             self.assertAlmostEqual(c[3] - c[1], 5.0 * res.growth)
 
     def test_contacts_grow_along_the_flake(self):
         res = place_jj(rect(20, 6, 90), JJConfig(), EMPTY)               # long side ~2x the drawn 10 um
         k = res.growth
         self.assertTrue(1.9 < k < 2.0, k)
-        inner = res.inner_rect.bounds
+        inner, outer = res.inner_rect.bounds, res.outer_rect.bounds
         current = res.shapes['current'][0].bounds
         voltage = res.shapes['voltage'][0].bounds
         vtrace = res.shapes['voltage'][1].bounds
@@ -163,7 +164,7 @@ class TestGrowth(unittest.TestCase):
         self.assertAlmostEqual(current[3] - inner[1], 2.0 * k)
         self.assertAlmostEqual(voltage[3] - voltage[1], 2.0 * k)
         self.assertAlmostEqual(voltage[1] - current[3], 2.0 * k)
-        self.assertAlmostEqual(inner[0] - current[0], 10.0)                  # across: not grown
+        self.assertAlmostEqual(outer[0] - current[0], 10.0)                  # across: not grown
         self.assertAlmostEqual(vtrace[2] - vtrace[0], 3.0)                   # voltage trace: not grown
         self.assertAlmostEqual(vtrace[3] - vtrace[1], 15.0)
         self.assertAlmostEqual(res.jj.bounds[3] - res.jj.bounds[1], 0.5)
@@ -304,6 +305,38 @@ class TestChecks(unittest.TestCase):
         self.assertIsNotNone(moved)
         self.assertGreaterEqual(moved.device_area.distance(near), 100 - 1e-9)
         self.assertIsNone(place_jj(verts, JJConfig(pad_shift_steps=1), EMPTY, other_devices=near))
+
+
+class TestBlockingRectangleRules(unittest.TestCase):
+    def test_design1_overhangs_from_blocking_rectangle(self):
+        """A flake whose right side bulges out: the contacts reach past the
+        bulge (the enclosing rectangle), not just past the inner rectangle."""
+        verts = [(-3, -5), (3, -5), (3, -1), (6, 0), (3, 1), (3, 5), (-3, 5)]
+        res = place_jj(verts, JJConfig(design='1'), EMPTY)
+        self.assertIsNotNone(res)
+        x0, _, x1, _ = res.outer_rect.bounds
+        for shape, (no_jj, jj_side) in ((res.shapes['current'][0], (10, 2)), (res.shapes['voltage'][0], (2, 4))):
+            b = shape.bounds
+            band = Polygon(res.outer_rect).intersection(box(-50, b[1], 50, b[3])).bounds
+            self.assertAlmostEqual(band[0] - b[0], no_jj, places=6)
+            self.assertAlmostEqual(b[2] - band[2], jj_side, places=6)
+
+    def test_current_area_beats_jj_area(self):
+        for verts in (rect(10, 6, 90), rect(12.5, 5), rect(14, 12, 90)):
+            res = place_jj(verts, JJConfig(), EMPTY)
+            outer = res.outer_rect
+            self.assertGreater(res.shapes['current'][0].intersection(outer).area, res.jj.intersection(outer).area)
+        # a demanding ratio shortens the JJ, then rejects the flake
+        full = place_jj(rect(14, 12, 90), JJConfig(), EMPTY)
+        ratio = full.shapes['current'][0].intersection(full.outer_rect).area / full.jj.area
+        res = place_jj(rect(14, 12, 90), JJConfig(current_jj_area_ratio_min=ratio * 1.5), EMPTY)
+        self.assertLess(res.jj.length, full.jj.length - 1)
+        with collect_failures() as why:
+            self.assertIsNone(place_jj(rect(14, 12, 90), JJConfig(current_jj_area_ratio_min=100), EMPTY))
+        self.assertTrue(any('current_jj_area_ratio_min' in w for w in why), why)
+
+    def test_wide_neck(self):
+        self.assertEqual(JJConfig().wide_neck_length, 8.4)
 
 
 class TestMovablePads(unittest.TestCase):

@@ -502,10 +502,11 @@ class JJConfig:
 
     wide_neck_taper_length: float = 0.6
     wide_neck_width: float = 1.0
-    wide_neck_length: float = 4.4
+    wide_neck_length: float = 8.4
     """The lead grows from narrow_neck_width to wide_neck_width over
     wide_neck_taper_length, then runs wide_neck_length at wide_neck_width
-    ("1 um (minimal)", "4.4 um (minimal)")."""
+    ("1 um (minimal)"; 8.4 um -- the docx's 4.4 was a mistake, user
+    2026-12-16)."""
 
     funnel_length: float = 20.0
     funnel_width: float = 20.0
@@ -537,8 +538,10 @@ class JJConfig:
 
     d1_voltage_out_jj_side: float = 4.0
     d1_voltage_out_no_jj_side: float = 2.0
-    """Design 1: how far the voltage contact reaches past the inner
-    rectangle on the JJ side / the other side."""
+    """Design 1: how far the voltage contact reaches past the blocking
+    (outer) rectangle -- the smallest rectangle enclosing the flake, its full
+    extent across -- on the JJ side / the other side ("Voltage contact out of
+    blocking rectangle")."""
 
     d1_voltage_trace_offset: list[float] = field(default_factory=lambda: [4.0, -2.0])
     """Design 1: the voltage trace's upper no-JJ-side corner sits this far
@@ -578,8 +581,14 @@ class JJConfig:
 
     d1_current_out_jj_side: float = 2.0
     d1_current_out_no_jj_side: float = 10.0
-    """Design 1: how far the current contact reaches past the inner
-    rectangle on the JJ side / the other side."""
+    """Design 1: how far the current contact reaches past the blocking
+    (outer) rectangle on the JJ side / the other side ("Current length out of
+    blocking rectangle")."""
+
+    current_jj_area_ratio_min: float = 1.0
+    """The current contact's area inside the blocking (outer) rectangle must
+    be bigger than this x the JJ's area inside it (user, 2026-12-16). The JJ
+    is shortened (down to jj_length) to keep this; 0 = off."""
 
     d1_current_trace_offset: list[float] = field(default_factory=lambda: [2.0, 0.0])
     """Design 1: the trace to the current pad starts at the current contact's
