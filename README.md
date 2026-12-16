@@ -913,6 +913,7 @@ to place from scratch instead of just alerting.
 | Deselect (arrow keys navigate images again) | Click empty canvas space |
 | Previous / next image | `◀`/`▶` buttons, or `←`/`→` keys (when nothing's selected) |
 | Drop this image from the run entirely | "Drop Image" / "Include Image" toggle |
+| Switch between the reconstructed image and the original photo | "Show Original" / "Show Reconstructed" button, or `O`. Stays on across images; the crosses and the magnifier follow the view |
 | Save Changes | Writes `marker_overrides/<stem>.json` — a **permanent** override: every future run, interactive or not, uses this position/drop decision and skips automatic detection for that image. Button, or `Enter` |
 | Reset Changes | Reverts the current image to whatever was last saved (or, if never saved, back to the original starting position) |
 | Save All & Continue | Saves every image's current state, then ends the review (asks "are you sure?" first) |

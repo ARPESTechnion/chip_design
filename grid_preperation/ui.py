@@ -156,6 +156,9 @@ class AlignmentReviewUI:
             self._current.append(saved if saved else base)
 
         self._photo: ImageTk.PhotoImage | None = None
+        self._show_original = False   # view toggle (button / O key): the original photo instead of the
+                                      # reconstructed image; stays on across images; crosses unchanged
+        self._original_cache: tuple[int, np.ndarray] | None = None   # (image index, original BGR)
         self._scale = 1.0
         self._offset = (0, 0)
 
@@ -205,6 +208,8 @@ class AlignmentReviewUI:
         root.bind_all('<Up>', self._on_key_up)
         root.bind_all('<Down>', self._on_key_down)
         root.bind_all('<Return>', lambda e: self._save())
+        root.bind_all('<KeyPress-o>', lambda e: self._toggle_view())
+        root.bind_all('<KeyPress-O>', lambda e: self._toggle_view())
 
         bottom = ttk.Frame(root, padding=(6, 8))
         bottom.pack(side='top', fill='x')
@@ -218,6 +223,8 @@ class AlignmentReviewUI:
         self.drop_btn.pack(side='left', padx=10)
         self.direction_btn = ttk.Button(action_row, text="Vertical Layout", command=self._toggle_direction)
         self.direction_btn.pack(side='left', padx=10)
+        self.view_btn = ttk.Button(action_row, text="Show Original (O)", command=self._toggle_view)
+        self.view_btn.pack(side='left', padx=10)
         skip_row = ttk.Frame(bottom)
         skip_row.pack(side='top')
         ttk.Button(skip_row, text="Save All & Continue", command=self._save_all).pack(side='left', padx=4)
@@ -230,7 +237,7 @@ class AlignmentReviewUI:
             root,
             text="Click a cross to select it (red = left/filename marker, green = right marker), "
                  "then drag or use arrow keys to move it (Shift = 10px steps); click empty space to "
-                 "deselect.  Enter: save changes.",
+                 "deselect.  Enter: save changes.  O: original / reconstructed image.",
             padding=(6, 0),
         )
         self.status.pack(side='top', fill='x')
@@ -245,12 +252,45 @@ class AlignmentReviewUI:
     def _is_dirty(self, i: int) -> bool:
         return self._current[i] != self._baseline(i)
 
+    def _original_bgr(self) -> np.ndarray | None:
+        """The current image's original photo, read from disk on demand (only
+        the one on screen is kept). None if it can't be read. Resized to the
+        reconstructed image's size if it ever differs, so the crosses (in
+        reconstructed-image pixels) land on the same spot."""
+        if self._original_cache is not None and self._original_cache[0] == self.idx:
+            return self._original_cache[1]
+        stage = self.stages[self.idx]
+        try:
+            data = np.fromfile(str(stage.img_path), dtype=np.uint8)   # imread can't open non-ASCII paths
+            img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        except OSError:
+            img = None
+        if img is None:
+            return None
+        h, w = stage.chan_sel.reconstructed_bgr.shape[:2]
+        if img.shape[:2] != (h, w):
+            img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+        self._original_cache = (self.idx, img)
+        return img
+
+    def _view_bgr(self) -> np.ndarray:
+        """The image shown under the crosses: reconstructed (default) or the original photo."""
+        if self._show_original:
+            img = self._original_bgr()
+            if img is not None:
+                return img
+        return self.stages[self.idx].chan_sel.reconstructed_bgr
+
+    def _toggle_view(self) -> None:
+        self._show_original = not self._show_original
+        self._render()
+
     # -- rendering --------------------------------------------------------
 
     def _render(self) -> None:
         stage = self.stages[self.idx]
         left, right, dropped, direction = self._current[self.idx]
-        raw_bgr = stage.chan_sel.reconstructed_bgr  # magnifier crops from this -- see below
+        raw_bgr = self._view_bgr()  # magnifier crops from this -- see below
         image_bgr = raw_bgr.copy()
         for pos, color in ((left, _RED), (right, _GREEN)):
             cv2.drawMarker(
@@ -308,6 +348,13 @@ class AlignmentReviewUI:
         self.title_label.config(text=f"[{self.idx + 1}/{len(self.stages)}] {name}  ({status_bit})")
         self.dirty_label.config(text="unsaved changes" if self._is_dirty(self.idx) else "")
         self.drop_btn.config(text="Include Image" if dropped else "Drop Image")
+        showing_original = self._show_original and raw_bgr is not stage.chan_sel.reconstructed_bgr
+        if showing_original:
+            status_bit += ", original image"
+        elif self._show_original:
+            status_bit += ", original image could not be read - showing reconstructed"
+        self.title_label.config(text=f"[{self.idx + 1}/{len(self.stages)}] {name}  ({status_bit})")
+        self.view_btn.config(text="Show Reconstructed (O)" if self._show_original else "Show Original (O)")
         self.direction_btn.config(
             text="Horizontal Layout (default)" if direction != _DEFAULT_DIRECTION else "Vertical Layout (green below red)"
         )
