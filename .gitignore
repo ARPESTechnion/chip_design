@@ -22,4 +22,5 @@ grid_preperation/debugging
 # README images
 !docs/images/*.png
 channels_model/outputs_v2/
-channels_model/outputs_v2_thr/
+channels_model/model/
+channels_model/training_outputs/

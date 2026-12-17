@@ -55,7 +55,7 @@ class ChannelsModelConfig:
     """Folder of <image>.txt label files -- newline-separated channel numbers
     (1-8) that are "on" for that image. See dataset.parse_label_file."""
 
-    output_dir: str = "channels_model/outputs_v2_thr"
+    output_dir: str = "channels_model/training_outputs"
     """Destination for checkpoints, CV results, effective config, and the
     exported ONNX model."""
 

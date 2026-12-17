@@ -2,9 +2,9 @@
 ONNX export + self-check for a trained ChannelsModel.
 
 Usage:
-  python -m channels_model.export --checkpoint channels_model/outputs_v2_thr/final_model.pt \\
-      --config channels_model/outputs_v2_thr/effective_config.json \\
-      --output channels_model/outputs_v2_thr/channels_model.onnx
+  python -m channels_model.export --checkpoint channels_model/model/final_model.pt \\
+      --config channels_model/model/effective_config.json \\
+      --output channels_model/model/channels_model.onnx
 """
 
 from __future__ import annotations

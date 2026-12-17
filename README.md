@@ -122,10 +122,12 @@ MATLAB, or the version it installs doesn't match, install it by hand:
 
 **Trained model**: download it from the materials folder
 **https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=drive_link**
-and place the files at `channels_model/outputs_v2_thr/` (you should end up with
-`channels_model/outputs_v2_thr/channels_model.onnx`). It's not in git — see
-`.gitignore`. (`channels_model/outputs/` holds the previous, two-branch model,
-which this code no longer supports; other branches still use it.)
+and place the files at `channels_model/model/` (you should end up with
+`channels_model/model/channels_model.onnx`). It's not in git — see
+`.gitignore`. Every grid preparation config points there
+(`channels_model_onnx_path`). (`channels_model/outputs/` holds the previous,
+two-branch model, which this code no longer supports; older branches still
+use it.)
 
 **Master template CIF**: `grid_preperation/BaseGrid.cif` is also not
 tracked in git. Make sure you have your own copy at that path (or point
@@ -971,8 +973,10 @@ python -m channels_model.train --config channels_model/config/default_config.jso
 ```
 
 This runs k-fold cross-validation, refits on all the data, and exports
-`channels_model.onnx` + `effective_config.json` to `channels_model/outputs_v2_thr/`
-— the same layout the Drive download provides.
+`channels_model.onnx` + `effective_config.json` to
+`channels_model/training_outputs/` — the same layout as `channels_model/model/`.
+Training never writes into `model/`: to use a newly trained model, copy its
+folder's contents into `channels_model/model/` (keep the old one first).
 
 The model (2026-12-17): one branch, RegNetY-400MF trained from scratch
 (3.9M parameters, ~16 MB). Its input is 11 channels at 320 × 240: the
@@ -1000,7 +1004,7 @@ chose (`channels_keep_detected_flakes`): a group covering at least
 of the image, which keeps the substrate out). Those groups are added to the
 CIF outlines only, not to the reconstructed image marker detection reads.
 Each fold's best model and held-out probabilities are saved in
-`outputs_v2_thr/folds/`, so thresholds can be re-examined without
+`model/folds/`, so thresholds can be re-examined without
 retraining. Never regenerate
 `channels_model/config/default_config.json` by re-running `Config().save(...)`
 after changing the dataclass — merge new fields in by hand instead, or you'll
