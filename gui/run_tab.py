@@ -71,6 +71,7 @@ class RunTab(QWidget):
 
     def __init__(self, parent=None, profile: Path | None = None):
         super().__init__(parent)
+        self.before_run = None   # () -> bool, called by start(): save unsaved config edits
         self.settings = gui_settings()
         self.runner = PipelineRunner(self)
         self.runner.event.connect(self._on_event)
@@ -410,6 +411,12 @@ class RunTab(QWidget):
     # ------------------------------------------------------------------ run --
 
     def start(self, from_stage: str) -> None:
+        # The run reads the config files, so unsaved edits in the stage tabs
+        # are saved first (the main window sets this hook); a failed save
+        # stops the run rather than running with values not on screen.
+        if self.before_run is not None and not self.before_run():
+            self.status_label.setText('Not started: the configuration changes could not be saved.')
+            return
         self.commit_input()     # a typed folder that was never confirmed with Enter is still the one used
         self.commit_output()
         blocking = self._blocking(from_stage)

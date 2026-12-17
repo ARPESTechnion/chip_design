@@ -118,6 +118,12 @@ class OptionalEditor(Editor):
         if v is not None:
             self.inner.set_value(v)
 
+    def problem(self) -> str | None:
+        # 'none' ticked: the (empty, disabled) inner editor is not the value
+        if self.none.isChecked():
+            return None
+        return self.inner.problem() if hasattr(self.inner, 'problem') else None
+
 
 class ChoiceEditor(Editor):
     def __init__(self, spec: FieldSpec):

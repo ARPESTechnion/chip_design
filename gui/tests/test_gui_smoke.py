@@ -116,3 +116,45 @@ class TestRunTab(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestRunSavesConfig(unittest.TestCase):
+    """Pressing Run saves unsaved stage edits first: the pipeline reads the files."""
+
+    def setUp(self):
+        import json
+        import shutil
+        self.tmp = Path(tempfile.mkdtemp())
+        top = json.loads((REPO / 'config' / 'TS34001.json').read_text(encoding='utf-8'))
+        for key in ('flake_detection_config_path', 'grid_preperation_config_path', 'contact_placement_config_path'):
+            dst = self.tmp / Path(top[key]).name.replace('.json', f'_{key.split("_")[0]}.json')
+            shutil.copyfile(REPO / top[key], dst)
+            top[key] = str(dst)
+        self.profile = self.tmp / 'run_save_test.json'
+        self.profile.write_text(json.dumps(top, indent=2), encoding='utf-8')
+        self.grid_path = Path(top['grid_preperation_config_path'])
+        self.win = MainWindow(self.profile)
+        self.started = []
+        self.win.run_tab.runner.start = self.started.append     # don't launch the pipeline
+
+    def tearDown(self):
+        import shutil
+        self.win.deleteLater()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_run_saves_unsaved_edits_first(self):
+        import json
+        form = self.win.configs.forms['grid']
+        form.rows['channels_max_patches'].editor.set_value(1234)
+        self.assertTrue(self.win.configs.is_dirty())
+        self.win.run_tab._blocking = lambda stage: []          # skip pre-flight (no input folder here)
+        self.win.run_tab.start('grid')
+        self.assertEqual(len(self.started), 1)
+        self.assertEqual(json.loads(self.grid_path.read_text(encoding='utf-8'))['channels_max_patches'], 1234)
+        self.assertFalse(self.win.configs.is_dirty())
+
+    def test_failed_save_does_not_run(self):
+        self.win.run_tab.before_run = lambda: False
+        self.win.run_tab._blocking = lambda stage: []
+        self.win.run_tab.start('grid')
+        self.assertEqual(self.started, [])

@@ -205,7 +205,7 @@ class StageForm(QWidget):
     def problems(self) -> list[str]:
         out = []
         for k, row in self.rows.items():
-            ed = getattr(row.editor, 'inner', row.editor)
+            ed = row.editor     # OptionalEditor.problem skips its inner editor when 'none' is ticked
             p = ed.problem() if hasattr(ed, 'problem') else None
             if p:
                 out.append(f"{k}: {p}")

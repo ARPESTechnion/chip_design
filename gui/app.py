@@ -42,6 +42,7 @@ class MainWindow(QMainWindow):
         self.resize(1400, 860)
         self.tabs = QTabWidget()
         self.run_tab = RunTab(self, profile)
+        self.run_tab.before_run = self._save_all     # a run always uses the values on screen
         self.tabs.addTab(self.run_tab, 'Run')
         # one tab per stage: its config form beside the tool that uses it
         self.configs = StageConfigs(self)
