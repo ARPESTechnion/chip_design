@@ -8,7 +8,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from grid_preperation.channel_selection import _clusters_of_flakes  # noqa: E402
+from grid_preperation.channel_selection import _clusters_of_flakes, _count_patches  # noqa: E402
 
 
 def _channels():
@@ -45,6 +45,16 @@ class FlakeRuleTest(unittest.TestCase):
     def test_flake_outside_image_ignored(self):
         self.assertEqual(_clusters_of_flakes(_channels(), [[[200, 200], [210, 200], [210, 210]]], 0.05, 3.0,
                                              exclude=[]), [])
+
+
+class PatchCountTest(unittest.TestCase):
+    def test_counts_patches_above_min_size(self):
+        m = np.zeros((50, 50), np.uint8)
+        m[0:2, 0:2] = 1            # 4 px: below the minimum
+        m[10:14, 10:14] = 1        # 16 px
+        m[30:40, 30:40] = 1        # 100 px
+        self.assertEqual(_count_patches(m, 10), 2)
+        self.assertEqual(_count_patches(m, 1), 3)
 
 
 class SkippedScoreTest(unittest.TestCase):

@@ -249,6 +249,7 @@ def _finish_image(
         'polygon_clusters': [p.source_cluster for p in polys],
         'selected_channels': chan_sel.selected_channels,
         'channels_kept_for_detected_flakes': chan_sel.flake_kept_channels,
+        'channels_dropped_for_patches': chan_sel.patch_dropped_channels,
         'channel_probs': [round(float(p), 4) for p in chan_sel.probs],
         'cif_path': str(cif_path),
         'placed': False,

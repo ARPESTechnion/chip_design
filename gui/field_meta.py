@@ -70,6 +70,8 @@ FIELD_META: dict[str, dict] = {
     'grid.flake_detection_output_dir': {'advanced': False, 'path': 'dir', 'set_by_pipeline': "all_code.py sets it to this run's flake_detection_results/"},
     'grid.channels_model_onnx_path': {'advanced': False, 'path': 'file'},
     'grid.channels_model_threshold': {'advanced': True},
+    'grid.channels_max_patches': {'advanced': False},
+    'grid.channels_patch_min_px': {'advanced': True, 'unit': 'px'},
     'grid.channels_keep_detected_flakes': {'advanced': False},
     'grid.channels_keep_flake_min_fraction': {'advanced': True},
     'grid.channels_keep_flake_min_enrichment': {'advanced': True},

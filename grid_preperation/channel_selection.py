@@ -95,7 +95,7 @@ def _get_session(onnx_path: str | Path):
 class ChannelSelection:
     reconstructed_bgr: np.ndarray     # (H, W, 3) uint8 BGR
     selected_channels: list[int]      # 1-indexed clusters outlined in the CIF: prob > threshold,
-                                       # plus flake_kept_channels
+                                       # minus patch_dropped_channels, plus flake_kept_channels
     probs: np.ndarray                 # (n_clusters,) float32 raw sigmoid outputs
     channels: np.ndarray              # (H, W, n_clusters) uint8 {0,1} -- source cluster masks
     palette: np.ndarray               # (n_clusters+1, 3) float64 RGB; row 0 unused, rows 1..n
@@ -104,6 +104,9 @@ class ChannelSelection:
                                        # source cluster's entry here rather than a re-measured
                                        # pixel mean.
     flake_kept_channels: list[int] = field(default_factory=list)
+    patch_dropped_channels: list[int] = field(default_factory=list)
+                                       # clusters the model chose but dropped for having more
+                                       # than channels_max_patches patches (speckle)
                                        # clusters below the threshold kept because they
                                        # make up a detected flake (keep_detected_flakes)
 
@@ -154,14 +157,23 @@ def select_and_reconstruct(
     if threshold is None:
         threshold = float(meta.get('threshold', 0.5))
     model_selected = [k + 1 for k in range(n_clusters) if probs[k] > threshold]
-    # Clusters of detected flakes are added for the CIF outlines only
-    # (selected_channels). The reconstructed image -- what marker detection
-    # and the alignment review see -- stays the model's choice: an added
-    # cluster can be spread over the image and confuse marker detection.
+    # The two rules below change only the CIF outlines (selected_channels).
+    # The reconstructed image -- what marker detection and the alignment
+    # review see -- stays the model's choice: a cluster added for a flake can
+    # be spread over the image, and a speckled cluster dropped here can also
+    # hold the marker outlines (JJ0001 LR ID).
+    patch_dropped = []
+    if config.channels_max_patches is not None:
+        patch_dropped = [k for k in model_selected
+                         if _count_patches(channels[..., k - 1], config.channels_patch_min_px)
+                         > config.channels_max_patches]
+    cif_selected = [k for k in model_selected if k not in patch_dropped]
+    # a dropped cluster that makes up a detected flake comes back here (exempt)
     flake_kept = _clusters_of_flakes(channels, flake_contours_px, config.channels_keep_flake_min_fraction,
                                      config.channels_keep_flake_min_enrichment,
-                                     exclude=model_selected) if flake_contours_px else []
-    selected = sorted(model_selected + flake_kept)
+                                     exclude=cif_selected) if flake_contours_px else []
+    selected = sorted(cif_selected + flake_kept)
+    patch_dropped = [k for k in patch_dropped if k not in flake_kept]
 
     canvas_rgb = np.empty_like(rgb)
     canvas_rgb[:] = _background_rgb_for(detection)
@@ -179,7 +191,14 @@ def select_and_reconstruct(
     return ChannelSelection(
         reconstructed_bgr=reconstructed_bgr, selected_channels=selected, probs=probs,
         channels=channels, palette=palette, flake_kept_channels=flake_kept,
+        patch_dropped_channels=patch_dropped,
     )
+
+
+def _count_patches(mask: np.ndarray, min_px: int) -> int:
+    """Number of connected patches (8-connected) of at least min_px pixels."""
+    _, _, stats, _ = cv2.connectedComponentsWithStats((mask > 0).astype(np.uint8), connectivity=8)
+    return int((stats[1:, cv2.CC_STAT_AREA] >= min_px).sum())
 
 
 def _clusters_of_flakes(channels: np.ndarray, contours_px: list, min_fraction: float,

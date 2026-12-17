@@ -83,6 +83,19 @@ class CifExportConfig:
     it). None = use the threshold chosen by cross-validation and stored in
     the ONNX file (0.5 for models that store none); a number overrides it."""
 
+    channels_max_patches: Optional[int] = 2000
+    """A cluster the model chose is dropped when it splits into more than
+    this many patches (of at least channels_patch_min_px pixels): speckle or
+    background, not flakes. In the 782 training images only 1 of 2850 clusters
+    labelled "keep" has more than 2000; a safety net against rare bad
+    selections. Clusters kept for a detected flake (channels_keep_detected_
+    flakes) are exempt. Affects the CIF outlines only, not the image marker
+    detection reads (a speckled cluster can also hold the marker outlines).
+    None = off."""
+
+    channels_patch_min_px: int = 10
+    """Smallest patch counted by channels_max_patches, in pixels."""
+
     channels_keep_detected_flakes: bool = True
     """Keep every cluster that makes up a flake flake_detection chose (read
     from flake_detection_output_dir/contours/), whatever the model scores it,

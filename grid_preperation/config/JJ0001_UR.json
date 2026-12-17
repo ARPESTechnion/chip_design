@@ -92,5 +92,7 @@
   "grid_row_step_um": [0.0, 200.0],
   "channels_keep_detected_flakes": true,
   "channels_keep_flake_min_fraction": 0.05,
-  "channels_keep_flake_min_enrichment": 3.0
+  "channels_keep_flake_min_enrichment": 3.0,
+  "channels_max_patches": 2000,
+  "channels_patch_min_px": 10
 }
