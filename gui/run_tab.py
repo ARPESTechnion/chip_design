@@ -71,7 +71,11 @@ class RunTab(QWidget):
 
     def __init__(self, parent=None, profile: Path | None = None):
         super().__init__(parent)
-        self.before_run = None   # () -> bool, called by start(): save unsaved config edits
+        # (output_folder) -> Path | None, set by the main window: the profile to
+        # run when the stage tabs have unsaved edits -- a copy with the values on
+        # screen, written into the output folder -- or None to run the profile
+        # itself. The profile's own files are never changed by a run.
+        self.run_profile_for = None
         self.settings = gui_settings()
         self.runner = PipelineRunner(self)
         self.runner.event.connect(self._on_event)
@@ -411,12 +415,6 @@ class RunTab(QWidget):
     # ------------------------------------------------------------------ run --
 
     def start(self, from_stage: str) -> None:
-        # The run reads the config files, so unsaved edits in the stage tabs
-        # are saved first (the main window sets this hook); a failed save
-        # stops the run rather than running with values not on screen.
-        if self.before_run is not None and not self.before_run():
-            self.status_label.setText('Not started: the configuration changes could not be saved.')
-            return
         self.commit_input()     # a typed folder that was never confirmed with Enter is still the one used
         self.commit_output()
         blocking = self._blocking(from_stage)
@@ -424,8 +422,16 @@ class RunTab(QWidget):
             QMessageBox.warning(self, 'Cannot run', '\n'.join(f"{c.name}: {c.detail}" for c in blocking))
             return
         inp, out = self._paths()
+        run_profile = None
+        if self.run_profile_for is not None:
+            try:
+                run_profile = self.run_profile_for(out)
+            except Exception as e:  # noqa: BLE001 -- e.g. an invalid value on screen
+                QMessageBox.warning(self, 'Cannot run', f'The values on screen could not be used: {e}')
+                return
         req = RunRequest(
-            profile_path=self.profile.path, input_folder=inp, output_folder=out, from_stage=from_stage,
+            profile_path=run_profile or self.profile.path, input_folder=inp, output_folder=out,
+            from_stage=from_stage,
             no_contacts=not self.contacts_check.isChecked(),
             review_flakes=self.review_flakes_check.isChecked() and from_stage == 'detection',
             review_alignment=self.review_align_check.isChecked() and from_stage in ('detection', 'grid'),
@@ -436,8 +442,11 @@ class RunTab(QWidget):
         self.settings.setValue(f'{key}/output', str(out))
         self._reset_progress(from_stage)
         self._append_log(f'$ {req.command_line()}')
+        if run_profile is not None:
+            self._append_log(f'(unsaved edits on screen: running with a copy of the profile, {run_profile.parent}; '
+                             f'{self.profile.name} itself is unchanged)')
         try:
-            self._record = history.start_record(self.profile, req)
+            self._record = history.start_record(self.profile, req, run_profile)
         except Exception as e:  # noqa: BLE001 -- history is a convenience, never block a run
             self._record = None
             self._append_log(f'(run history not recorded: {e})')

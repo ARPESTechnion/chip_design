@@ -61,9 +61,17 @@ def _snapshot(path: Path) -> dict | None:
         return None
 
 
-def start_record(profile: Profile, request) -> dict:
-    """Taken when the run starts (before anyone can edit the configs)."""
+def start_record(profile: Profile, request, run_profile: Path | None = None) -> dict:
+    """Taken when the run starts (before anyone can edit the configs).
+    run_profile: the copy actually run when the GUI had unsaved edits
+    (snapshotted instead of the profile's own files, which it differs from)."""
     files = {'pipeline': profile.path, **profile.stage_configs}
+    if run_profile is not None:
+        top = json.loads(Path(run_profile).read_text(encoding='utf-8'))
+        files = {'pipeline': Path(run_profile),
+                 **{stage: Path(top[key]) for stage, key in (('detection', 'flake_detection_config_path'),
+                                                              ('grid', 'grid_preperation_config_path'),
+                                                              ('contacts', 'contact_placement_config_path'))}}
     return {
         'started_at': datetime.now().isoformat(timespec='seconds'),
         'profile': profile.name,
@@ -73,6 +81,7 @@ def start_record(profile: Profile, request) -> dict:
         'from_stage': request.from_stage,
         'command': request.command_line(),
         'config_files': {k: str(p) for k, p in files.items()},
+        'unsaved_edits_run': run_profile is not None,
         'configs': {k: _snapshot(p) for k, p in files.items()},
     }
 

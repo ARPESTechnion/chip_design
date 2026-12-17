@@ -42,7 +42,7 @@ class MainWindow(QMainWindow):
         self.resize(1400, 860)
         self.tabs = QTabWidget()
         self.run_tab = RunTab(self, profile)
-        self.run_tab.before_run = self._save_all     # a run always uses the values on screen
+        self.run_tab.run_profile_for = self._run_profile     # a run uses the values on screen
         self.tabs.addTab(self.run_tab, 'Run')
         # one tab per stage: its config form beside the tool that uses it
         self.configs = StageConfigs(self)
@@ -105,6 +105,17 @@ class MainWindow(QMainWindow):
 
     def _save_all(self) -> bool:
         return self.configs.save()
+
+    def _run_profile(self, output_folder) -> Path | None:
+        """With unsaved edits, the run uses a copy of the profile holding the
+        values on screen, in <output>/run_config/ (kept with the results); the
+        profile's own files stay as they are and the edits stay unsaved."""
+        if not self._unsaved() or self.configs.profile is None:
+            return None
+        problems = [f'{s}: {p}' for s, f in self.configs.forms.items() for p in f.problems()]
+        if problems:
+            raise ValueError('; '.join(problems))
+        return self.configs.export_profile(Path(output_folder) / 'run_config', self.configs.profile.name)
 
     def _on_profile_changed(self, profile) -> None:
         unsaved = self._unsaved()
