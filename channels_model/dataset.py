@@ -12,26 +12,18 @@ binary cluster-channel maps (cached to disk -- MATLAB round-trips are not
 free) BEFORE augmentation, so augmentation operates on the same RGB image
 and channel maps the model actually consumes.
 
-Images are resized to config.resize_height/resize_width here (see
-ChannelsDataset._rgb_resize/_channels_resize) -- real source images are NOT
-all the same native resolution, so torch's default batch collate needs a
-common shape to stack. This is a separate, antialiased-for-rgb (nearest-for-
-channels, to keep them binary) resize from preprocess.Preprocess's own
-(non-antialiased, ONNX-exportable) internal resize -- training batches are
-already at the target size by the time they reach the model, so Preprocess's
-resize is a no-op for them; it only does real work for an external caller
-(e.g. the flake pipeline) passing in an arbitrary-resolution image directly.
+Each image and its masks are shrunk once, when decoded, to
+config.resize_height x resize_width by channels_model/resize.py -- the same
+function grid_preperation.channel_selection uses at inference, so the model
+sees identical inputs in training and in use -- and only the shrunk arrays
+are kept in memory (full-size images would need tens of GB for the whole
+set). The model's own Preprocess resize is then a no-op.
 
-Augmentation keeps rgb and channels spatially aligned: geometric transforms
-(flip/rotation) are applied to BOTH (concatenated, then split) with nearest-
-neighbor interpolation throughout (so the channel maps never get blurred off
-{0,1}); Gaussian noise applies to rgb only -- adding noise to a binary mask
-is meaningless. Brightness/contrast jitter was deliberately left out: it
-would have created (jittered RGB, unjittered channels) training pairs that
-don't correspond to any real photo (the channels were computed by MATLAB
-from the image's true, un-jittered colors) -- a standard and normally-fine
-augmentation tradeoff elsewhere, but skipped here by explicit choice given
-how tightly RGB and channels are coupled for this task.
+Flips, rotation and noise are applied per batch on the training device
+(gpu_augment.py), keeping image and masks aligned. Colour augmentation (color_aug.py) changes the whole photo
+the same way -- histogram matching to another photo's palette, global gain/
+offset/gamma -- which moves every cluster together, so the cached masks stay
+valid and nothing is re-clustered.
 """
 
 from __future__ import annotations
@@ -42,11 +34,12 @@ import cv2
 import numpy as np
 import torch
 from torch.utils.data import Dataset
-from torchvision.transforms import v2
 from tqdm import tqdm
 
+from .color_aug import ColorAugment, channel_cdfs, load_reference_cdfs
 from .matlab_clustering import create_channels_cached
 from .preprocess import NUM_CHANNELS
+from .resize import model_inputs
 
 SUPPORTED_EXTENSIONS = {'.png'}
 
@@ -157,57 +150,40 @@ class ChannelsDataset(Dataset):
     def __init__(
         self, pairs: list[tuple[Path, Path]], augment: bool, config,
         cache: list[tuple[np.ndarray, np.ndarray]] | None = None,
+        color_augment: ColorAugment | None = None,
     ) -> None:
         self.pairs = pairs
         self.augment = augment
         self.config = config
         self.cache = cache
+        self.color_augment = color_augment if augment else None
         if self.cache is None and config.cache_images_in_memory:
             self.cache = [
                 self._decode(p, config)
                 for p, _ in tqdm(pairs, desc='Decoding images + computing channels', unit='image')
             ]
 
-        # See module docstring: rgb gets a higher-quality antialiased
-        # resize; channels must stay a clean {0,1} mask, so nearest-only.
-        self._rgb_resize = v2.Resize([config.resize_height, config.resize_width], antialias=True)
-        self._channels_resize = v2.Resize(
-            [config.resize_height, config.resize_width],
-            interpolation=v2.InterpolationMode.NEAREST,
-        )
-
-        self._geom_transform = None
-        if augment:
-            # fill: RGB channels get the configured mid-gray fill; the 8
-            # cluster channels get 0 ("no cluster present") -- a single
-            # scalar fill would incorrectly paint 127 into the binary masks.
-            fill = [config.aug_rotate_fill] * 3 + [0] * NUM_CHANNELS
-            self._geom_transform = v2.Compose([
-                v2.RandomHorizontalFlip(p=config.aug_hflip_p),
-                v2.RandomVerticalFlip(p=config.aug_vflip_p),
-                v2.RandomRotation(
-                    degrees=config.aug_rotate_degrees,
-                    interpolation=v2.InterpolationMode.NEAREST,
-                    fill=fill,
-                ),
-            ])
+        # Labels are tiny: parse once. Flips, rotation and noise are applied
+        # per batch on the training device (gpu_augment.py), not here.
+        self.labels = [parse_label_file(lp) for _, lp in pairs]
 
     @staticmethod
     def _decode(image_path: Path, config) -> tuple[np.ndarray, np.ndarray]:
-        """Decode to RGB and compute the 8 color-cluster channels (cached to
-        disk -- see matlab_clustering.py, this is a real MATLAB call on a
-        cache miss). Returns (rgb (H,W,3) uint8, channels (H,W,8) uint8
-        {0,1})."""
+        """Compute the 8 colour-cluster masks (cached to disk -- see
+        matlab_clustering.py, a real MATLAB call on a cache miss) and the
+        posterized image (resize.posterize: each pixel in its cluster's
+        colour), both shrunk to the model's working size (resize.py).
+        Returns (rgb (h,w,3) uint8, channels (h,w,8) uint8 {0,1})."""
         image_bgr = cv2.imread(str(image_path))
         if image_bgr is None:
             raise FileNotFoundError(f"could not read image {image_path}")
-        rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-        channels, _palette = create_channels_cached(
+        channels, palette = create_channels_cached(
             image_path, config.channels_cache_dir,
             n_clusters=config.n_clusters, median_win=config.cluster_median_win,
             expected_shape=image_bgr.shape[:2],
         )
-        return rgb, channels
+        # the model sees the clusters' colours (posterized), not the raw photo
+        return model_inputs(channels, palette, config.resize_height, config.resize_width)
 
     def __len__(self) -> int:
         return len(self.pairs)
@@ -218,24 +194,13 @@ class ChannelsDataset(Dataset):
             rgb, channels = self.cache[idx]
         else:
             rgb, channels = self._decode(image_path, self.config)
+        if self.color_augment is not None:
+            rgb = self.color_augment(rgb)
 
         rgb_t = torch.from_numpy(rgb).permute(2, 0, 1).contiguous()            # (3,H,W) uint8
         channels_t = torch.from_numpy(channels).permute(2, 0, 1).contiguous()  # (8,H,W) uint8 {0,1}
 
-        rgb_t = self._rgb_resize(rgb_t)
-        channels_t = self._channels_resize(channels_t)
-
-        if self._geom_transform is not None:
-            combined = torch.cat([rgb_t, channels_t], dim=0)  # (11,H,W)
-            combined = self._geom_transform(combined)
-            rgb_t, channels_t = combined[:3], combined[3:]
-
-        if self.augment and self.config.aug_gaussian_noise_std > 0:
-            noise = torch.randn(rgb_t.shape, dtype=torch.float32) * (self.config.aug_gaussian_noise_std * 255.0)
-            rgb_t = (rgb_t.to(torch.float32) + noise).clamp(0, 255).round().to(torch.uint8)
-
-        label = parse_label_file(label_path)
-        return rgb_t.to(torch.float32), channels_t.to(torch.float32), label
+        return rgb_t.to(torch.float32), channels_t.to(torch.float32), self.labels[idx]
 
 
 def build_train_eval_datasets(pairs: list[tuple[Path, Path]], config) -> tuple[ChannelsDataset, ChannelsDataset]:
@@ -255,6 +220,13 @@ def build_train_eval_datasets(pairs: list[tuple[Path, Path]], config) -> tuple[C
             ChannelsDataset._decode(p, config)
             for p, _ in tqdm(pairs, desc='Decoding images + computing channels', unit='image')
         ]
-    train_ds = ChannelsDataset(pairs, augment=config.augment, config=config, cache=cache)
+    color_augment = None
+    if config.augment and (config.aug_hist_match_p > 0 or config.aug_color_jitter_p > 0):
+        refs = [channel_cdfs(rgb) for rgb, _ in cache] if cache is not None else []
+        refs += load_reference_cdfs(list(config.aug_color_reference_dirs), config)
+        color_augment = ColorAugment(config, refs, seed=config.seed)
+        print(f"Colour augmentation: {len(refs)} histogram reference(s)")
+    train_ds = ChannelsDataset(pairs, augment=config.augment, config=config, cache=cache,
+                               color_augment=color_augment)
     eval_ds = ChannelsDataset(pairs, augment=False, config=config, cache=cache)
     return train_ds, eval_ds

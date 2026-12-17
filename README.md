@@ -122,9 +122,10 @@ MATLAB, or the version it installs doesn't match, install it by hand:
 
 **Trained model**: download it from the materials folder
 **https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=drive_link**
-and place the files at `channels_model/outputs/` (you should end up with
-`channels_model/outputs/channels_model.onnx`). It's not in git — see
-`.gitignore`.
+and place the files at `channels_model/outputs_v2/` (you should end up with
+`channels_model/outputs_v2/channels_model.onnx`). It's not in git — see
+`.gitignore`. (`channels_model/outputs/` holds the previous, two-branch model,
+which this code no longer supports; other branches still use it.)
 
 **Master template CIF**: `grid_preperation/BaseGrid.cif` is also not
 tracked in git. Make sure you have your own copy at that path (or point
@@ -970,8 +971,22 @@ python -m channels_model.train --config channels_model/config/default_config.jso
 ```
 
 This runs k-fold cross-validation, refits on all the data, and exports
-`channels_model.onnx` + `effective_config.json` to `channels_model/outputs/`
-— the same layout the Drive download provides. Never regenerate
+`channels_model.onnx` + `effective_config.json` to `channels_model/outputs_v2/`
+— the same layout the Drive download provides.
+
+The model (2026-12-17): one branch, RegNetY-400MF trained from scratch
+(3.9M parameters, ~16 MB). Its input is 11 channels at 320 × 240: the
+posterized image of all 8 colour groups (every pixel in its group's colour,
+before any selection) plus the 8 group masks. Both are shrunk by
+`channels_model/resize.py`, the same function at training and inference; the
+ONNX file records its working size. Training augments each image's colours
+as a whole (histogram matching to another image's palette, including any
+`aug_color_reference_dirs` such as a new chip's photos; gain/offset/gamma),
+which keeps the masks valid, plus flips, rotation and noise on the GPU, and
+shuffles the mask order. Cross-validated exact-set accuracy: 40% (old
+two-branch model 12–25%; always switching on the usual groups by brightness
+20%); 89% of single group decisions right. Many remaining misses are thin
+rim/halo groups that the training labels themselves mark inconsistently. Never regenerate
 `channels_model/config/default_config.json` by re-running `Config().save(...)`
 after changing the dataclass — merge new fields in by hand instead, or you'll
 overwrite hand-tuned values.

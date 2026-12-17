@@ -1,20 +1,20 @@
 {
   "images_dir": "channels_model/data/images",
   "labels_dir": "channels_model/data/labels",
-  "output_dir": "channels_model/outputs",
+  "output_dir": "channels_model/outputs_v2",
   "channels_cache_dir": "channels_model/data/channels_cache",
-  "resize_height": 192,
-  "resize_width": 256,
+  "resize_height": 240,
+  "resize_width": 320,
   "normalize_mean": 0.5,
   "normalize_std": 0.5,
   "n_clusters": 8,
   "cluster_median_win": 5,
   "num_folds": 4,
-  "epochs": 16,
+  "epochs": 60,
   "final_epochs": null,
   "batch_size": 16,
-  "lr": 0.0001,
-  "weight_decay": 0.0001,
+  "lr": 0.001,
+  "weight_decay": 0.05,
   "optimizer": "adamw",
   "use_lr_scheduler": true,
   "grad_clip_norm": 1.0,
@@ -34,5 +34,9 @@
   "onnx_dummy_export_size": [
     300,
     400
-  ]
+  ],
+  "dropout": 0.3,
+  "aug_color_reference_dirs": ["//132.68.73.70/Data/Students/Ilay/JJ0001/Post Exfo/LL", "//132.68.73.70/Data/Students/Ilay/JJ0001/Post Exfo/LR", "//132.68.73.70/Data/Students/Ilay/JJ0001/Post Exfo/UL", "//132.68.73.70/Data/Students/Ilay/JJ0001/Post Exfo/UR"],
+  "aug_hist_match_p": 0.3,
+  "aug_color_jitter_p": 0.5
 }

@@ -29,8 +29,9 @@ from tqdm import tqdm
 
 try:
     from .config import ChannelsModelConfig
-    from .dataset import build_pairs, build_train_eval_datasets
+    from .dataset import build_pairs, build_train_eval_datasets, parse_label_file
     from .export import export_onnx
+    from .gpu_augment import augment_batch
     from .metrics import confusion_and_accuracy, format_confusion_matrices, probs_to_preds, super_accuracy
     from .model import ChannelsModel
 except ImportError:
@@ -39,8 +40,9 @@ except ImportError:
     # so absolute imports resolve correctly.
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from channels_model.config import ChannelsModelConfig
-    from channels_model.dataset import build_pairs, build_train_eval_datasets
+    from channels_model.dataset import build_pairs, build_train_eval_datasets, parse_label_file
     from channels_model.export import export_onnx
+    from channels_model.gpu_augment import augment_batch
     from channels_model.metrics import confusion_and_accuracy, format_confusion_matrices, probs_to_preds, super_accuracy
     from channels_model.model import ChannelsModel
 
@@ -83,7 +85,7 @@ def _random_channel_perm(batch_size: int, num_channels: int, device: torch.devic
 
 
 def _run_epoch_train(model, loader, criterion, optimizer, device, use_amp, scaler, grad_clip_norm, desc,
-                      channel_shuffle: bool) -> tuple[float, float]:
+                      channel_shuffle: bool, config=None) -> tuple[float, float]:
     """Returns (train_loss, train_super_acc). Super-accuracy is computed
     from the SAME logits/labels already produced for the loss/gradient step
     -- no extra forward pass -- so it reflects performance on the actual
@@ -95,6 +97,8 @@ def _run_epoch_train(model, loader, criterion, optimizer, device, use_amp, scale
     pbar = tqdm(loader, desc=desc, unit='batch', leave=False)
     for rgb, channels, labels in pbar:
         rgb, channels, labels = rgb.to(device), channels.to(device), labels.to(device)
+        if config is not None and config.augment:
+            rgb, channels = augment_batch(rgb, channels, config)
         channel_perm = None
         if channel_shuffle:
             channel_perm = _random_channel_perm(rgb.size(0), labels.size(1), device)
@@ -183,7 +187,7 @@ def _run_fold(fold_idx, num_folds, train_ds, eval_ds, train_idx, val_idx, config
         train_loss, train_s_acc = _run_epoch_train(
             model, train_loader, criterion, optimizer, device, use_amp, scaler, config.grad_clip_norm,
             desc=f"Fold {fold_idx}/{num_folds} epoch {epoch}/{config.epochs} [train]",
-            channel_shuffle=config.aug_channel_shuffle,
+            channel_shuffle=config.aug_channel_shuffle, config=config,
         )
         test_loss, per_class_acc, conf, test_s_acc = _run_epoch_eval(
             model, val_loader, criterion, device,
@@ -230,7 +234,7 @@ def _final_refit(pairs, config, device, use_amp, final_epochs) -> ChannelsModel:
         train_loss, train_s_acc = _run_epoch_train(
             model, loader, criterion, optimizer, device, use_amp, scaler, config.grad_clip_norm,
             desc=f"Final refit epoch {epoch}/{final_epochs}",
-            channel_shuffle=config.aug_channel_shuffle,
+            channel_shuffle=config.aug_channel_shuffle, config=config,
         )
         if scheduler is not None:
             scheduler.step()
@@ -253,12 +257,19 @@ def run(config: ChannelsModelConfig) -> None:
 
     train_ds, eval_ds = build_train_eval_datasets(pairs, config)
 
+    labels = np.stack([parse_label_file(lp).numpy() for _, lp in pairs])
     kfold = KFold(n_splits=config.num_folds, shuffle=True, random_state=config.seed)
     fold_results = []
     for fold_idx, (train_idx, val_idx) in enumerate(kfold.split(range(len(pairs))), start=1):
         result = _run_fold(
             fold_idx, config.num_folds, train_ds, eval_ds, train_idx, val_idx, config, device, use_amp
         )
+        # Baseline: ignore the image, switch on every cluster slot that is on
+        # in most of this fold's training labels (the clusters are in
+        # brightness order, so this is "the usual brightness ranks").
+        rule = (labels[train_idx].mean(axis=0) > 0.5).astype(np.float32)
+        result['baseline_super_acc'] = super_accuracy(labels[val_idx], np.broadcast_to(rule, labels[val_idx].shape))
+        print(f"  fold {fold_idx} brightness-rank baseline super_acc={result['baseline_super_acc']:.3f}")
         fold_results.append(result)
 
     best_epochs = [r['best_epoch'] for r in fold_results]
@@ -266,7 +277,8 @@ def run(config: ChannelsModelConfig) -> None:
     print("\n=== Cross-validation summary ===")
     for r in fold_results:
         print(f"  fold {r['fold']}: best_epoch={r['best_epoch']} best_super_acc={r['best_super_acc']:.3f} "
-              f"best_test_loss={r['best_test_loss']:.4f}")
+              f"best_test_loss={r['best_test_loss']:.4f} baseline={r['baseline_super_acc']:.3f}")
+    print(f"  mean baseline super_acc={np.mean([r['baseline_super_acc'] for r in fold_results]):.3f}")
     print(f"  mean best_epoch={np.mean(best_epochs):.1f} (std {np.std(best_epochs):.1f})")
     print(f"  mean best_super_acc={np.mean(best_super_accs):.3f} (std {np.std(best_super_accs):.3f})")
 

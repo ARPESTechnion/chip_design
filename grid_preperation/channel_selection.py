@@ -26,6 +26,7 @@ try:
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from channels_model.matlab_clustering import create_channels_cached
+from channels_model.resize import MODEL_HEIGHT, MODEL_WIDTH, model_inputs
 
 from flake_detection.config import DetectionConfig
 
@@ -129,10 +130,17 @@ def select_and_reconstruct(
     )
 
     rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-    rgb_input = rgb.transpose(2, 0, 1)[None].astype(np.float32)
-    channels_input = channels.transpose(2, 0, 1)[None].astype(np.float32)
-
     session = _get_session(config.channels_model_onnx_path)
+    # Shrink to the size the model was trained at, with the same function
+    # training used (channels_model/resize.py), so the model sees exactly
+    # what it saw in training. The size is read from the ONNX file.
+    meta = session.get_modelmeta().custom_metadata_map
+    h = int(meta.get('resize_height', MODEL_HEIGHT))
+    w = int(meta.get('resize_width', MODEL_WIDTH))
+    model_rgb, model_channels = model_inputs(channels, palette, h, w)   # posterized image + masks
+    rgb_input = model_rgb.transpose(2, 0, 1)[None].astype(np.float32)
+    channels_input = model_channels.transpose(2, 0, 1)[None].astype(np.float32)
+
     (probs_batch,) = session.run(None, {'rgb': rgb_input, 'channels': channels_input})
     probs = probs_batch[0]
 

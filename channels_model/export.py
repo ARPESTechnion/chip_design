@@ -2,9 +2,9 @@
 ONNX export + self-check for a trained ChannelsModel.
 
 Usage:
-  python -m channels_model.export --checkpoint channels_model/outputs/final_model.pt \\
-      --config channels_model/outputs/effective_config.json \\
-      --output channels_model/outputs/channels_model.onnx
+  python -m channels_model.export --checkpoint channels_model/outputs_v2/final_model.pt \\
+      --config channels_model/outputs_v2/effective_config.json \\
+      --output channels_model/outputs_v2/channels_model.onnx
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import onnx
 import onnxruntime
 import torch
 
@@ -58,9 +59,27 @@ def export_onnx(model: ChannelsModel, config: ChannelsModelConfig, path: str | P
         opset_version=config.onnx_opset,
         do_constant_folding=True,
     )
+    _add_metadata(path, config)
     print(f"Exported ONNX model -> {path}")
 
     _self_check(export_model, path, dummy_rgb, dummy_channels, config)
+
+
+MODEL_NAME = 'regnet_y_400mf-11ch'
+
+
+def _add_metadata(path: Path, config: ChannelsModelConfig) -> None:
+    """Record the working size the model was trained at (and which model it
+    is) in the ONNX file, so grid_preperation.channel_selection shrinks its
+    inputs to exactly that size with channels_model/resize.py -- the same
+    resize training used."""
+    m = onnx.load(str(path))
+    del m.metadata_props[:]
+    for key, value in (('model', MODEL_NAME), ('resize_height', config.resize_height),
+                       ('resize_width', config.resize_width)):
+        prop = m.metadata_props.add()
+        prop.key, prop.value = key, str(value)
+    onnx.save(m, str(path))
 
 
 def _self_check(

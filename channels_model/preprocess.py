@@ -1,20 +1,20 @@
 """
-Shared, parameter-free preprocessing -- resize + normalize, used identically
-for training AND baked into the exported ONNX graph, via one nn.Module with
-no learnable parameters and no other code path.
+Shared, parameter-free preprocessing baked into the model (and so into the
+exported ONNX graph): resize to the working size, normalise the RGB, and
+stack RGB + the 8 cluster masks into one 11-channel tensor.
 
-Color-cluster channel creation is NOT part of this module -- it happens in
-the surrounding pipeline instead (dataset.py for training; the flake
-pipeline's own preprocessing for inference), because it's computed by a real
-MATLAB call (see matlab_clustering.py) rather than anything expressible as
-ONNX-traceable tensor ops. This means correctness depends on every caller of
-this model computing the 8 cluster channels the SAME way (matlab_clustering.
-create_channels / create_channels_cached, n_clusters=8, median_win=5) -- a
-different clustering between training and inference would silently produce
-different "channel" semantics.
+The resize here is a safety net: callers are expected to pass inputs
+already shrunk by channels_model.resize (area-averaged RGB, nearest masks),
+which training does and grid_preperation.channel_selection does, making
+this resize a no-op. A caller passing full-size arrays still gets a valid
+answer (plain bilinear: antialiased resize has no ONNX mapping in torch 2.6).
 
-NUM_CHANNELS = 8 matches config.n_clusters and the existing label files'
-1-indexed convention (label k -> channel k-1 here, 0-indexed).
+Colour-cluster channel creation is NOT part of this module -- it is a real
+MATLAB call (see matlab_clustering.py), done by the caller, and every caller
+must compute the 8 clusters the same way (n_clusters=8, median_win=5).
+
+NUM_CHANNELS = 8 matches config.n_clusters and the label files' 1-indexed
+convention (label k -> channel k-1 here, 0-indexed).
 """
 
 from __future__ import annotations
@@ -24,25 +24,15 @@ import torch.nn.functional as F
 from torch import nn
 
 NUM_CHANNELS = 8
+IN_CHANNELS = 3 + NUM_CHANNELS
 
 
 class Preprocess(nn.Module):
     """
-    Contract:
-      rgb      : (N, 3, H, W) float32, RGB, values in [0, 255] (NOT
-                 pre-normalized).
-      channels : (N, 8, H, W) float32, binary cluster-channel maps (see
-                 matlab_clustering.create_channels), values in {0., 1.}.
-    H and W may be any size (need not match between calls) -- the resize
-    target is fixed internally from config, so the exported ONNX graph
-    accepts arbitrary input resolutions (see export.py's dynamic_axes on
-    height/width).
-
-    Returns (rgb_norm, channels_resized):
-      rgb_norm         : (N, 3, resize_height, resize_width) float32,
-                          normalized, for the RGB CNN branch.
-      channels_resized : (N, 8, resize_height, resize_width) float32 in
-                          {0., 1.}, for the cluster-channel CNN branch.
+    rgb      : (N, 3, H, W) float32 RGB in [0, 255].
+    channels : (N, 8, H, W) float32 {0, 1} cluster masks.
+    H, W may be any size. Returns (N, 11, resize_height, resize_width):
+    normalised RGB in channels 0-2, the masks in 3-10.
     """
 
     def __init__(self, resize_height: int, resize_width: int,
@@ -53,28 +43,9 @@ class Preprocess(nn.Module):
         self.normalize_mean = normalize_mean
         self.normalize_std = normalize_std
 
-    def forward(self, rgb: torch.Tensor, channels: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        # RGB: NOT antialiased -- antialiased bilinear resize
-        # (aten::_upsample_bilinear2d_aa) has no ONNX symbolic mapping in
-        # torch 2.6's exporter (confirmed empirically -- torch.onnx.export
-        # raises UnsupportedOperatorError at opset 18, the highest opset
-        # this torch version supports, so there is no opset fallback that
-        # fixes it). Plain bilinear resize is still correct, just slightly
-        # blurrier on this ~8x downsample than an antialiased resize would
-        # be -- acceptable since the model has to learn robust features
-        # over the resized image regardless.
-        rgb_r = F.interpolate(
-            rgb, size=(self.resize_height, self.resize_width),
-            mode='bilinear', align_corners=False,
-        )
-        rgb_norm = (rgb_r / 255.0 - self.normalize_mean) / self.normalize_std
-
-        # Channels: nearest-neighbor -- bilinear (antialiased or not) would
-        # blur a binary {0,1} mask into non-binary values at edges. Nearest
-        # is trivially ONNX-exportable at any opset.
-        channels_r = F.interpolate(
-            channels, size=(self.resize_height, self.resize_width),
-            mode='nearest',
-        )
-
-        return rgb_norm, channels_r
+    def forward(self, rgb: torch.Tensor, channels: torch.Tensor) -> torch.Tensor:
+        size = (self.resize_height, self.resize_width)
+        rgb = F.interpolate(rgb, size=size, mode='bilinear', align_corners=False)
+        channels = F.interpolate(channels, size=size, mode='nearest')
+        rgb = (rgb / 255.0 - self.normalize_mean) / self.normalize_std
+        return torch.cat([rgb, channels], dim=1)

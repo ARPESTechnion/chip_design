@@ -9,7 +9,7 @@ and grid_preperation.config (single source of truth, reproducible via
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -30,11 +30,13 @@ class ChannelsModelConfig:
                        augmentation, not inside the model -- every caller
                        (this training pipeline, and the flake pipeline at
                        inference time) must compute channels identically.
-      2. Preprocess — resize + normalize only -- baked into the model itself
-                       (see preprocess.py) so training and ONNX inference can
-                       never diverge on THESE steps.
-      3. Model      — dual-branch (RGB + 8 cluster channels) residual CNN ->
-                       8-d multi-label logits -- see model.py.
+      2. Resize     — RGB area-averaged, masks nearest, to resize_height x
+                       resize_width, by channels_model/resize.py -- the same
+                       function at training and at inference
+                       (grid_preperation.channel_selection).
+      3. Model      — single branch: RGB + 8 masks stacked into 11 channels,
+                       normalised, into a RegNetY-400MF trained from scratch
+                       -> 8-d multi-label logits -- see model.py.
       4. Training   — num_folds-fold CV to pick an epoch budget by
                        super-accuracy, then a final refit on 100% of the data
                        for that budget, then ONNX export -- see train.py.
@@ -53,7 +55,7 @@ class ChannelsModelConfig:
     """Folder of <image>.txt label files -- newline-separated channel numbers
     (1-8) that are "on" for that image. See dataset.parse_label_file."""
 
-    output_dir: str = "channels_model/outputs"
+    output_dir: str = "channels_model/outputs_v2"
     """Destination for checkpoints, CV results, effective config, and the
     exported ONNX model."""
 
@@ -70,23 +72,23 @@ class ChannelsModelConfig:
     # Preprocessing (see preprocess.py for the exact math)                 #
     # ------------------------------------------------------------------ #
 
-    resize_height: int = 192
-    resize_width: int = 256
+    resize_height: int = 240
+    resize_width: int = 320
     """
-    Target size the model resizes every input image to internally (baked
-    into the ONNX graph, not done by the caller). Kept at the source images'
-    4:3 aspect ratio (2048x1536), just smaller -- ~8x downsample, small
-    enough for a compact model on a small dataset while still resolving
-    grid-scale structure.
+    Working size (H, W) every input is shrunk to (channels_model/resize.py),
+    4:3 like the source images. Stored in the exported ONNX file's metadata,
+    so inference shrinks to whatever size the model was trained at. Kept
+    small on purpose (user, 2026-12-17: no larger than 320 x 240) so the
+    model stays fast on CPU.
     """
 
     normalize_mean: float = 0.5
     normalize_std: float = 0.5
-    """Applied to the RGB branch's input only ((rgb/255 - mean) / std),
-    uniformly across all 3 channels -- kept deliberately simple (no per-
-    channel ImageNet-style stats) given the small-model/small-dataset spec.
-    The cluster-channel branch is inherently already 0/1 and needs no
-    normalizing."""
+    """Applied to the 3 RGB channels only ((rgb/255 - mean) / std); the 8
+    masks are already 0/1."""
+
+    dropout: float = 0.3
+    """Dropout before the final linear layer."""
 
     n_clusters: int = 8
     """
@@ -182,13 +184,34 @@ class ChannelsModelConfig:
     Fraction of the 0-255 range; 0 disables. Applied to rgb only (adding
     noise to a binary cluster-channel mask is meaningless).
 
-    No brightness/contrast jitter here (deliberately removed) -- it would
-    create (jittered RGB, unjittered channels) training pairs that don't
-    correspond to any real photo, since the channels were computed by
-    MATLAB from the image's true, un-jittered colors. A standard and
-    normally-fine tradeoff for ordinary image augmentation, but skipped
-    here given how tightly RGB and channels are coupled for this task.
+    Colour changes are the separate aug_color_* / aug_hist_match_* fields
+    below: only changes applied to the whole image the same way, which keep
+    the cached cluster masks valid (see color_aug.py).
     """
+
+    aug_hist_match_p: float = 0.5
+    """Probability of remapping a training photo's colours to match a random
+    reference photo's distribution, per RGB channel (color_aug.py) -- the
+    other training photos, plus aug_color_reference_dirs. Shows the model
+    other chips' palettes without new labels or re-clustering. 0 = off."""
+
+    aug_color_reference_dirs: list = field(default_factory=list)
+    """Extra folders of unlabelled photos whose colours (not labels) serve as
+    histogram-matching references -- e.g. a new chip's images. A missing
+    folder is reported and skipped."""
+
+    aug_color_reference_cache_dir: str = "grid_preperation/data/channels_cache"
+    """Where the reference photos' colour clusters are cached -- grid
+    preparation's cache by default, so photos already run through the
+    pipeline need no MATLAB call."""
+
+    aug_color_jitter_p: float = 0.8
+    aug_color_gain: float = 0.15
+    aug_color_offset: float = 15.0
+    aug_color_gamma: list = field(default_factory=lambda: [0.8, 1.25])
+    """Probability of a global colour jitter, then its strength: per-channel
+    gain 1 +- aug_color_gain, offset +- aug_color_offset levels, and one gamma
+    curve drawn (log-uniformly) from aug_color_gamma. 0 = off."""
 
     aug_channel_shuffle: bool = True
     """

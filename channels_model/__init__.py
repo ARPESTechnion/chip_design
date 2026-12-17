@@ -6,11 +6,12 @@ picks which of an image's 8 color-quantization clusters (from a real
 rgb2ind minimum-variance quantization call, see matlab_clustering.py -- NOT
 grayscale bit-planes, an earlier assumption this project started with and
 corrected once GDS_Code.m was actually read) carry useful structure. Trains
-a small dual-branch residual CNN (RGB image + the 8 binary cluster-channel
-maps) to predict that same 8-d selection, and exports it to ONNX with
-resize/normalize preprocessing baked into the graph (cluster-channel
-creation itself is NOT part of the graph, since it's a real MATLAB call --
-see matlab_clustering.py).
+a single-branch CNN (RegNetY-400MF trained from scratch, on the RGB image and
+the 8 binary cluster masks stacked into 11 channels at 320 x 240) to predict
+that same 8-d selection, and exports it to ONNX with normalisation baked into
+the graph. Inputs are shrunk by channels_model/resize.py, at training and at
+inference alike (cluster creation itself is NOT part of the graph, since it's
+a real MATLAB call -- see matlab_clustering.py).
 
 Quick start:
     python -m channels_model.train --images-dir path/to/images --labels-dir path/to/labels

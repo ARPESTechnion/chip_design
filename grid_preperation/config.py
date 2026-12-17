@@ -73,7 +73,7 @@ class CifExportConfig:
     # instead of the raw original.                                         #
     # ------------------------------------------------------------------ #
 
-    channels_model_onnx_path: str = "channels_model/outputs/channels_model.onnx"
+    channels_model_onnx_path: str = "channels_model/outputs_v2/channels_model.onnx"
     """Trained channels_model export (see channels_model/export.py). Must
     exist before running the pipeline -- checked once up front in run(),
     rather than failing confusingly per-image."""
@@ -86,7 +86,7 @@ class CifExportConfig:
     channels_n_clusters: int = 8
     channels_cluster_median_win: int = 5
     """Must match whatever channels_model_onnx_path was actually trained
-    with (see channels_model/outputs/effective_config.json) -- these values
+    with (see channels_model/outputs_v2/effective_config.json) -- these values
     determine which color clusters get computed and fed to the model, so a
     mismatch here silently feeds the model channels it was never trained on.
     Defaults match the current trained model (n_clusters=8, median_win=5)."""
