@@ -64,3 +64,22 @@ def format_confusion_matrices(confusion: np.ndarray, indent: str = '  ') -> str:
     for label, vals in rows.items():
         lines.append(indent + label.rjust(row_label_width) + ''.join(str(v).rjust(col_width) for v in vals))
     return "\n".join(lines)
+
+
+THRESHOLDS = np.round(np.arange(0.05, 0.951, 0.05), 2)
+"""Thresholds swept each epoch (threshold optimisation, see train.py)."""
+
+
+def threshold_sweep(y_true: np.ndarray, probs: np.ndarray) -> list[tuple[float, float]]:
+    """(threshold, super_accuracy) for every threshold in THRESHOLDS -- one
+    global threshold for all 8 clusters. Cheap: it only re-thresholds the
+    probabilities already computed."""
+    return [(float(t), super_accuracy(y_true, (probs > t).astype(np.float32))) for t in THRESHOLDS]
+
+
+def best_threshold(y_true: np.ndarray, probs: np.ndarray) -> tuple[float, float]:
+    """The threshold with the highest super-accuracy; ties go to the one
+    closest to 0.5 (the least tuned)."""
+    sweep = threshold_sweep(y_true, probs)
+    best = max(s for _, s in sweep)
+    return min((abs(t - 0.5), t) for t, s in sweep if s == best)[1], best

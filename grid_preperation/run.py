@@ -142,6 +142,7 @@ def _detect_markers_for_image(
     try:
         chan_sel = channel_selection.select_and_reconstruct(
             image_bgr, img_path, config, detection, debug_dir=reconstructed_dir,
+            flake_contours_px=_detected_flake_contours(config, img_path.stem),
         )
     except Exception as e:  # noqa: BLE001 - MATLAB/ONNX/clustering failure is an alert, not a crash
         return markers.MarkerStageResult(img_path, None, None, 'failed', f'channel selection: {e}')
@@ -244,9 +245,10 @@ def _finish_image(
         'status': 'ok',
         'grid_id': cal.left_id,
         'num_polygons': len(polys),
-        'polygon_scores': [round(p.final_score, 4) for p in polys],
+        'polygon_scores': [round(p.final_score, 4) for p in polys if p.final_score is not None],
         'polygon_clusters': [p.source_cluster for p in polys],
         'selected_channels': chan_sel.selected_channels,
+        'channels_kept_for_detected_flakes': chan_sel.flake_kept_channels,
         'channel_probs': [round(float(p), 4) for p in chan_sel.probs],
         'cif_path': str(cif_path),
         'placed': False,
@@ -267,6 +269,19 @@ def _finish_image(
             result['reason'] = f'placement: {e}'
 
     return result
+
+
+def _detected_flake_contours(config: CifExportConfig, stem: str) -> list | None:
+    """flake_detection's chosen flakes for this image, as pixel contours
+    (its contours/<stem>.json), for channel_selection's keep-detected-flakes
+    rule; None when that rule is off or there is no detection output."""
+    if not config.channels_keep_detected_flakes or config.flake_detection_output_dir is None:
+        return None
+    path = Path(config.flake_detection_output_dir) / 'contours' / f"{stem}.json"
+    if not path.exists():
+        return None
+    with open(path) as f:
+        return [fl['contour_px'] for fl in json.load(f)]
 
 
 def run(input_folder: Path, config: CifExportConfig, output_folder: Path | None = None) -> list[dict]:

@@ -122,8 +122,8 @@ MATLAB, or the version it installs doesn't match, install it by hand:
 
 **Trained model**: download it from the materials folder
 **https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=drive_link**
-and place the files at `channels_model/outputs_v2/` (you should end up with
-`channels_model/outputs_v2/channels_model.onnx`). It's not in git — see
+and place the files at `channels_model/outputs_v2_thr/` (you should end up with
+`channels_model/outputs_v2_thr/channels_model.onnx`). It's not in git — see
 `.gitignore`. (`channels_model/outputs/` holds the previous, two-branch model,
 which this code no longer supports; other branches still use it.)
 
@@ -971,7 +971,7 @@ python -m channels_model.train --config channels_model/config/default_config.jso
 ```
 
 This runs k-fold cross-validation, refits on all the data, and exports
-`channels_model.onnx` + `effective_config.json` to `channels_model/outputs_v2/`
+`channels_model.onnx` + `effective_config.json` to `channels_model/outputs_v2_thr/`
 — the same layout the Drive download provides.
 
 The model (2026-12-17): one branch, RegNetY-400MF trained from scratch
@@ -986,7 +986,22 @@ which keeps the masks valid, plus flips, rotation and noise on the GPU, and
 shuffles the mask order. Cross-validated exact-set accuracy: 40% (old
 two-branch model 12–25%; always switching on the usual groups by brightness
 20%); 89% of single group decisions right. Many remaining misses are thin
-rim/halo groups that the training labels themselves mark inconsistently. Never regenerate
+rim/halo groups that the training labels themselves mark inconsistently.
+
+Each epoch also sweeps the decision threshold (0.05–0.95, one threshold
+for all groups) on the held-out fold. The median of the folds' best
+thresholds (0.70 for the current model) is stored in the ONNX file, and grid
+preparation uses it unless `channels_model_threshold` is set. A higher
+threshold drops fewer stray groups but more flake groups, so grid
+preparation also keeps every group that makes up a flake flake_detection
+chose (`channels_keep_detected_flakes`): a group covering at least
+`channels_keep_flake_min_fraction` (5%) of a flake and concentrated on it
+(that share at least `channels_keep_flake_min_enrichment` = 3 times its share
+of the image, which keeps the substrate out). Those groups are added to the
+CIF outlines only, not to the reconstructed image marker detection reads.
+Each fold's best model and held-out probabilities are saved in
+`outputs_v2_thr/folds/`, so thresholds can be re-examined without
+retraining. Never regenerate
 `channels_model/config/default_config.json` by re-running `Config().save(...)`
 after changing the dataclass — merge new fields in by hand instead, or you'll
 overwrite hand-tuned values.

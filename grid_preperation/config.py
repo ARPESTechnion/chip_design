@@ -73,20 +73,36 @@ class CifExportConfig:
     # instead of the raw original.                                         #
     # ------------------------------------------------------------------ #
 
-    channels_model_onnx_path: str = "channels_model/outputs_v2/channels_model.onnx"
+    channels_model_onnx_path: str = "channels_model/outputs_v2_thr/channels_model.onnx"
     """Trained channels_model export (see channels_model/export.py). Must
     exist before running the pipeline -- checked once up front in run(),
     rather than failing confusingly per-image."""
 
-    channels_model_threshold: float = 0.5
-    """Sigmoid decision threshold for "is this cluster real content" --
-    matches channels_model.metrics.PRED_THRESHOLD, the same threshold used
-    at training/eval time, for consistency."""
+    channels_model_threshold: Optional[float] = None
+    """Decision threshold for "keep this cluster" (model probability above
+    it). None = use the threshold chosen by cross-validation and stored in
+    the ONNX file (0.5 for models that store none); a number overrides it."""
+
+    channels_keep_detected_flakes: bool = True
+    """Keep every cluster that makes up a flake flake_detection chose (read
+    from flake_detection_output_dir/contours/), whatever the model scores it,
+    so a flake whose colour is close to the substrate never vanishes from the
+    CIF. Needs flake_detection_output_dir; off = the model alone decides."""
+
+    channels_keep_flake_min_fraction: float = 0.05
+    """A cluster counts as part of a detected flake when it covers at least
+    this fraction of that flake's area (channels_keep_detected_flakes)."""
+
+    channels_keep_flake_min_enrichment: float = 3.0
+    """...and only when that share is at least this many times the cluster's
+    share of the whole image: the cluster is concentrated on the flake. Keeps
+    out the substrate, which is most of the image but also the edge of every
+    flake outline."""
 
     channels_n_clusters: int = 8
     channels_cluster_median_win: int = 5
     """Must match whatever channels_model_onnx_path was actually trained
-    with (see channels_model/outputs_v2/effective_config.json) -- these values
+    with (see channels_model/outputs_v2_thr/effective_config.json) -- these values
     determine which color clusters get computed and fed to the model, so a
     mismatch here silently feeds the model channels it was never trained on.
     Defaults match the current trained model (n_clusters=8, median_win=5)."""

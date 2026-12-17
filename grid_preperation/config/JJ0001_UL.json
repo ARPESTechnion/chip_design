@@ -27,9 +27,9 @@
   "_comment_flake_detection_output_dir": "A flake_detection run's own --output folder (contains contours/). If set, each image's flakes/<stem>.json in THIS run's output gets flake_detection's real per-flake contour+score, transformed through this image's own calibration -- what contact_placement consumes. Leave null to skip (flakes/<stem>.json will just be empty).",
   "flake_detection_output_dir": "flakes/all/flake_detection_results",
 
-  "_comment_channel_selection": "Runs the trained channels_model first: reconstructs a posterized image (unselected clusters -> a flat substrate-colored fill, selected clusters -> their real measured color) and feeds THAT into marker detection/calibration/polygon extraction instead of the raw original. channels_n_clusters/channels_cluster_median_win must match how channels_model_onnx_path was actually trained (see channels_model/outputs_v2/effective_config.json). channels_cache_dir is deliberately its own folder, NOT channels_model's training cache -- filename collisions between the two image sets (same stem, different image) were confirmed empirically.",
-  "channels_model_onnx_path": "channels_model/outputs_v2/channels_model.onnx",
-  "channels_model_threshold": 0.5,
+  "_comment_channel_selection": "Runs the trained channels_model first: reconstructs a posterized image (unselected clusters -> a flat substrate-colored fill, selected clusters -> their real measured color) and feeds THAT into marker detection/calibration/polygon extraction instead of the raw original. channels_n_clusters/channels_cluster_median_win must match how channels_model_onnx_path was actually trained (see channels_model/outputs_v2_thr/effective_config.json). channels_cache_dir is deliberately its own folder, NOT channels_model's training cache -- filename collisions between the two image sets (same stem, different image) were confirmed empirically.",
+  "channels_model_onnx_path": "channels_model/outputs_v2_thr/channels_model.onnx",
+  "channels_model_threshold": null,
   "channels_n_clusters": 8,
   "channels_cluster_median_win": 5,
   "channels_cache_dir": "grid_preperation/data/channels_cache",
@@ -89,5 +89,8 @@
   "marker_refine_mode": "marker_part",
   "grid_origin_um": [1100.0, 4100.0],
   "grid_column_step_um": [200.0, 0.0],
-  "grid_row_step_um": [0.0, 200.0]
+  "grid_row_step_um": [0.0, 200.0],
+  "channels_keep_detected_flakes": true,
+  "channels_keep_flake_min_fraction": 0.05,
+  "channels_keep_flake_min_enrichment": 3.0
 }

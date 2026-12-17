@@ -1,7 +1,7 @@
 {
   "images_dir": "channels_model/data/images",
   "labels_dir": "channels_model/data/labels",
-  "output_dir": "channels_model/outputs_v2",
+  "output_dir": "channels_model/outputs_v2_thr",
   "channels_cache_dir": "channels_model/data/channels_cache",
   "resize_height": 240,
   "resize_width": 320,

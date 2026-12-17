@@ -32,7 +32,8 @@ try:
     from .dataset import build_pairs, build_train_eval_datasets, parse_label_file
     from .export import export_onnx
     from .gpu_augment import augment_batch
-    from .metrics import confusion_and_accuracy, format_confusion_matrices, probs_to_preds, super_accuracy
+    from .metrics import (best_threshold, confusion_and_accuracy, format_confusion_matrices, probs_to_preds,
+                          super_accuracy)
     from .model import ChannelsModel
 except ImportError:
     # Running as `python channels_model/train.py` rather than
@@ -43,7 +44,8 @@ except ImportError:
     from channels_model.dataset import build_pairs, build_train_eval_datasets, parse_label_file
     from channels_model.export import export_onnx
     from channels_model.gpu_augment import augment_batch
-    from channels_model.metrics import confusion_and_accuracy, format_confusion_matrices, probs_to_preds, super_accuracy
+    from channels_model.metrics import (best_threshold, confusion_and_accuracy, format_confusion_matrices,
+                                        probs_to_preds, super_accuracy)
     from channels_model.model import ChannelsModel
 
 
@@ -151,10 +153,7 @@ def _run_epoch_eval(model, loader, criterion, device, desc):
         all_labels.append(labels.cpu().numpy())
     probs = np.concatenate(all_probs)
     labels_arr = np.concatenate(all_labels)
-    preds = probs_to_preds(probs)
-    per_class_acc, conf = confusion_and_accuracy(labels_arr, preds)
-    s_acc = super_accuracy(labels_arr, preds)
-    return total_loss / n, per_class_acc, conf, s_acc
+    return total_loss / n, probs, labels_arr
 
 
 def _make_loaders(train_ds, eval_ds, train_idx, val_idx, config):
@@ -182,36 +181,59 @@ def _run_fold(fold_idx, num_folds, train_ds, eval_ds, train_idx, val_idx, config
     )
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp)
 
-    best_super_acc, best_epoch, best_test_loss = -1.0, 0, float('inf')
+    # Epochs are selected by the super-accuracy at the best threshold (the
+    # threshold the deployed model will use); the 0.5 numbers are reported too.
+    best = {'super_acc': -1.0, 'epoch': 0, 'test_loss': float('inf'), 'threshold': 0.5, 'super_acc_05': 0.0}
+    epoch_probs, best_state = [], None
     for epoch in range(1, config.epochs + 1):
         train_loss, train_s_acc = _run_epoch_train(
             model, train_loader, criterion, optimizer, device, use_amp, scaler, config.grad_clip_norm,
             desc=f"Fold {fold_idx}/{num_folds} epoch {epoch}/{config.epochs} [train]",
             channel_shuffle=config.aug_channel_shuffle, config=config,
         )
-        test_loss, per_class_acc, conf, test_s_acc = _run_epoch_eval(
+        test_loss, probs, labels = _run_epoch_eval(
             model, val_loader, criterion, device,
             desc=f"Fold {fold_idx}/{num_folds} epoch {epoch}/{config.epochs} [eval]",
         )
         if scheduler is not None:
             scheduler.step()
+        epoch_probs.append(probs)
+
+        preds = probs_to_preds(probs)
+        per_class_acc, conf = confusion_and_accuracy(labels, preds)
+        s_acc = super_accuracy(labels, preds)
+        thr, s_acc_thr = best_threshold(labels, probs)
+        per_class_thr, conf_thr = confusion_and_accuracy(labels, (probs > thr).astype(np.float32))
 
         print(f"[Fold {fold_idx}/{num_folds}][Epoch {epoch}/{config.epochs}] "
               f"train_loss={train_loss:.4f} test_loss={test_loss:.4f} "
-              f"train_super_acc={train_s_acc:.3f} test_super_acc={test_s_acc:.3f}")
-        print(f"  per_class_acc: {np.round(per_class_acc, 3).tolist()}")
-        print("  Confusion matrices (rows=actual/predicted counts, cols=channel):")
+              f"train_super_acc={train_s_acc:.3f} test_super_acc@0.5={s_acc:.3f} | "
+              f"best threshold={thr:.2f} test_super_acc={s_acc_thr:.3f}")
+        print(f"  per_class_acc @0.5:        {np.round(per_class_acc, 3).tolist()}")
+        print(f"  per_class_acc @{thr:.2f}:       {np.round(per_class_thr, 3).tolist()}")
+        print("  Confusion matrices @0.5 (rows=actual/predicted counts, cols=channel):")
         print(format_confusion_matrices(conf))
+        if thr != 0.5:
+            print(f"  Confusion matrices @{thr:.2f}:")
+            print(format_confusion_matrices(conf_thr))
 
-        # Fold/epoch selection is based on VALIDATION (test) super-accuracy,
-        # never train -- picking by train performance would just reward
-        # overfitting.
-        if test_s_acc > best_super_acc or (test_s_acc == best_super_acc and test_loss < best_test_loss):
-            best_super_acc, best_epoch, best_test_loss = test_s_acc, epoch, test_loss
+        # Selection is on VALIDATION (test) data, never train.
+        if s_acc_thr > best['super_acc'] or (s_acc_thr == best['super_acc'] and test_loss < best['test_loss']):
+            best = {'super_acc': s_acc_thr, 'epoch': epoch, 'test_loss': test_loss, 'threshold': thr,
+                    'super_acc_05': s_acc}
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
+    # Keep the fold's best model and its held-out probabilities for every
+    # epoch, so thresholds can be re-examined later without retraining.
+    fold_dir = Path(config.output_dir) / 'folds'
+    fold_dir.mkdir(parents=True, exist_ok=True)
+    torch.save(best_state, fold_dir / f'fold{fold_idx}_best_model.pt')
+    np.savez_compressed(fold_dir / f'fold{fold_idx}_val_probs.npz', probs=np.stack(epoch_probs),
+                        labels=labels, val_idx=np.asarray(val_idx))
     return {
-        'fold': fold_idx, 'best_epoch': best_epoch,
-        'best_super_acc': best_super_acc, 'best_test_loss': best_test_loss,
+        'fold': fold_idx, 'best_epoch': best['epoch'], 'best_threshold': best['threshold'],
+        'best_super_acc': best['super_acc'], 'best_super_acc_at_0.5': best['super_acc_05'],
+        'best_test_loss': best['test_loss'],
     }
 
 
@@ -276,8 +298,12 @@ def run(config: ChannelsModelConfig) -> None:
     best_super_accs = [r['best_super_acc'] for r in fold_results]
     print("\n=== Cross-validation summary ===")
     for r in fold_results:
-        print(f"  fold {r['fold']}: best_epoch={r['best_epoch']} best_super_acc={r['best_super_acc']:.3f} "
+        print(f"  fold {r['fold']}: best_epoch={r['best_epoch']} threshold={r['best_threshold']:.2f} "
+              f"super_acc={r['best_super_acc']:.3f} (at 0.5: {r['best_super_acc_at_0.5']:.3f}) "
               f"best_test_loss={r['best_test_loss']:.4f} baseline={r['baseline_super_acc']:.3f}")
+    threshold = float(np.median([r['best_threshold'] for r in fold_results]))
+    print(f"  decision threshold (median of per-fold best) = {threshold:.3f} "
+          f"(per fold: {[r['best_threshold'] for r in fold_results]})")
     print(f"  mean baseline super_acc={np.mean([r['baseline_super_acc'] for r in fold_results]):.3f}")
     print(f"  mean best_epoch={np.mean(best_epochs):.1f} (std {np.std(best_epochs):.1f})")
     print(f"  mean best_super_acc={np.mean(best_super_accs):.3f} (std {np.std(best_super_accs):.3f})")
@@ -297,7 +323,7 @@ def run(config: ChannelsModelConfig) -> None:
 
     cv_results_path = output_dir / 'cv_results.json'
     with open(cv_results_path, 'w') as f:
-        json.dump({'folds': fold_results, 'final_epochs': final_epochs}, f, indent=2)
+        json.dump({'folds': fold_results, 'final_epochs': final_epochs, 'decision_threshold': threshold}, f, indent=2)
     print(f"Saved CV results -> {cv_results_path}")
 
     effective_config_path = output_dir / 'effective_config.json'
@@ -305,7 +331,7 @@ def run(config: ChannelsModelConfig) -> None:
     print(f"Saved effective config -> {effective_config_path}")
 
     onnx_path = output_dir / 'channels_model.onnx'
-    export_onnx(final_model.to('cpu'), config, onnx_path)
+    export_onnx(final_model.to('cpu'), config, onnx_path, threshold=threshold)
 
 
 def _build_parser() -> argparse.ArgumentParser:

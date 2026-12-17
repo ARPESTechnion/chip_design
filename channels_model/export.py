@@ -2,9 +2,9 @@
 ONNX export + self-check for a trained ChannelsModel.
 
 Usage:
-  python -m channels_model.export --checkpoint channels_model/outputs_v2/final_model.pt \\
-      --config channels_model/outputs_v2/effective_config.json \\
-      --output channels_model/outputs_v2/channels_model.onnx
+  python -m channels_model.export --checkpoint channels_model/outputs_v2_thr/final_model.pt \\
+      --config channels_model/outputs_v2_thr/effective_config.json \\
+      --output channels_model/outputs_v2_thr/channels_model.onnx
 """
 
 from __future__ import annotations
@@ -32,7 +32,8 @@ except ImportError:
     from channels_model.preprocess import NUM_CHANNELS
 
 
-def export_onnx(model: ChannelsModel, config: ChannelsModelConfig, path: str | Path) -> None:
+def export_onnx(model: ChannelsModel, config: ChannelsModelConfig, path: str | Path,
+                threshold: float = 0.5) -> None:
     """Export model (wrapped with a final sigmoid, see ChannelsModelExport)
     to ONNX with dynamic batch/height/width axes on BOTH inputs, then
     self-check the exported graph against the live PyTorch model before
@@ -59,7 +60,7 @@ def export_onnx(model: ChannelsModel, config: ChannelsModelConfig, path: str | P
         opset_version=config.onnx_opset,
         do_constant_folding=True,
     )
-    _add_metadata(path, config)
+    _add_metadata(path, config, threshold)
     print(f"Exported ONNX model -> {path}")
 
     _self_check(export_model, path, dummy_rgb, dummy_channels, config)
@@ -68,15 +69,16 @@ def export_onnx(model: ChannelsModel, config: ChannelsModelConfig, path: str | P
 MODEL_NAME = 'regnet_y_400mf-11ch'
 
 
-def _add_metadata(path: Path, config: ChannelsModelConfig) -> None:
+def _add_metadata(path: Path, config: ChannelsModelConfig, threshold: float = 0.5) -> None:
     """Record the working size the model was trained at (and which model it
     is) in the ONNX file, so grid_preperation.channel_selection shrinks its
     inputs to exactly that size with channels_model/resize.py -- the same
-    resize training used."""
+    resize training used -- and the decision threshold chosen by
+    cross-validation (train.py), which grid preparation uses."""
     m = onnx.load(str(path))
     del m.metadata_props[:]
     for key, value in (('model', MODEL_NAME), ('resize_height', config.resize_height),
-                       ('resize_width', config.resize_width)):
+                       ('resize_width', config.resize_width), ('threshold', threshold)):
         prop = m.metadata_props.add()
         prop.key, prop.value = key, str(value)
     onnx.save(m, str(path))

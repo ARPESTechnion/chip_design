@@ -76,7 +76,8 @@ def _selected_foreground_mask(channels: np.ndarray, selected: list[int]) -> np.n
 @dataclass
 class Polygon:
     vertices_um: list[tuple[float, float]]  # closed ring, ready for CIF output
-    final_score: float  # the source region's quality score (see module docstring)
+    final_score: float | None  # the source region's quality score (see module docstring);
+                               # None when not computed (config.min_flake_score <= 0)
     mean_rgb: tuple[int, int, int]  # source cluster's real palette color (R, G, B) -- see module docstring
     source_cluster: int | None  # 1-indexed cluster this polygon's color came from, or None if
                                  # no cluster mask overlapped (mean_rgb is a measured fallback then)
@@ -192,11 +193,14 @@ def extract_polygons(
     not a re-measured pixel mean (see module docstring).
     """
     foreground_mask = _selected_foreground_mask(channels, selected)
-    # Still built for isolation scoring (matches flake_detection's own
-    # neighbor-coverage semantics) and for target_color_mask below.
-    candidate_mask = _build_candidate_mask(image_bgr, detection)
-    target_color_mask = _build_target_color_masks(image_bgr, detection)
-    image_gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+    # The quality score only matters as a filter (min_flake_score > 0); it is
+    # almost all of this function's time, so it is skipped otherwise.
+    scoring = config.min_flake_score > 0
+    if scoring:
+        # isolation scoring matches flake_detection's own neighbor-coverage semantics
+        candidate_mask = _build_candidate_mask(image_bgr, detection)
+        target_color_mask = _build_target_color_masks(image_bgr, detection)
+        image_gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
 
     contours, _ = cv2.findContours(foreground_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
@@ -209,18 +213,19 @@ def extract_polygons(
         contour_mask = np.zeros(foreground_mask.shape, dtype=np.uint8)
         cv2.drawContours(contour_mask, [contour], -1, 255, thickness=cv2.FILLED)
 
-        color_fraction, color_score = _compute_color_fraction(contour_mask, target_color_mask)
-        _, _, texture_score = _compute_texture_score(image_gray, contour_mask, detection)
         bbox = cv2.boundingRect(contour)
-        _, isolation_score = _compute_isolation_score(candidate_mask, contour_mask, bbox, detection)
-
-        final_score = (
-            detection.color_fraction_weight * color_score
-            + detection.texture_score_weight * texture_score
-            + detection.isolation_score_weight * isolation_score
-        )
-        if final_score < config.min_flake_score:
-            continue
+        final_score = None
+        if scoring:
+            color_fraction, color_score = _compute_color_fraction(contour_mask, target_color_mask)
+            _, _, texture_score = _compute_texture_score(image_gray, contour_mask, detection)
+            _, isolation_score = _compute_isolation_score(candidate_mask, contour_mask, bbox, detection)
+            final_score = (
+                detection.color_fraction_weight * color_score
+                + detection.texture_score_weight * texture_score
+                + detection.isolation_score_weight * isolation_score
+            )
+            if final_score < config.min_flake_score:
+                continue
 
         source_cluster = _dominant_cluster(channels, contour_mask, bbox)
         if source_cluster is not None:

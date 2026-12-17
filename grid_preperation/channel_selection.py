@@ -15,7 +15,7 @@ training costs zero MATLAB calls here.
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -94,7 +94,8 @@ def _get_session(onnx_path: str | Path):
 @dataclass
 class ChannelSelection:
     reconstructed_bgr: np.ndarray     # (H, W, 3) uint8 BGR
-    selected_channels: list[int]      # 1-indexed cluster numbers, prob > threshold
+    selected_channels: list[int]      # 1-indexed clusters outlined in the CIF: prob > threshold,
+                                       # plus flake_kept_channels
     probs: np.ndarray                 # (n_clusters,) float32 raw sigmoid outputs
     channels: np.ndarray              # (H, W, n_clusters) uint8 {0,1} -- source cluster masks
     palette: np.ndarray               # (n_clusters+1, 3) float64 RGB; row 0 unused, rows 1..n
@@ -102,6 +103,9 @@ class ChannelSelection:
                                        # polygons.py, which colors each exported polygon by its
                                        # source cluster's entry here rather than a re-measured
                                        # pixel mean.
+    flake_kept_channels: list[int] = field(default_factory=list)
+                                       # clusters below the threshold kept because they
+                                       # make up a detected flake (keep_detected_flakes)
 
 
 def select_and_reconstruct(
@@ -110,6 +114,7 @@ def select_and_reconstruct(
     config,
     detection: DetectionConfig,
     debug_dir: Path | None = None,
+    flake_contours_px: list | None = None,
 ) -> ChannelSelection:
     """
     Run the trained channels_model on image_path's color clusters and
@@ -145,11 +150,22 @@ def select_and_reconstruct(
     probs = probs_batch[0]
 
     n_clusters = config.channels_n_clusters
-    selected = [k + 1 for k in range(n_clusters) if probs[k] > config.channels_model_threshold]
+    threshold = config.channels_model_threshold
+    if threshold is None:
+        threshold = float(meta.get('threshold', 0.5))
+    model_selected = [k + 1 for k in range(n_clusters) if probs[k] > threshold]
+    # Clusters of detected flakes are added for the CIF outlines only
+    # (selected_channels). The reconstructed image -- what marker detection
+    # and the alignment review see -- stays the model's choice: an added
+    # cluster can be spread over the image and confuse marker detection.
+    flake_kept = _clusters_of_flakes(channels, flake_contours_px, config.channels_keep_flake_min_fraction,
+                                     config.channels_keep_flake_min_enrichment,
+                                     exclude=model_selected) if flake_contours_px else []
+    selected = sorted(model_selected + flake_kept)
 
     canvas_rgb = np.empty_like(rgb)
     canvas_rgb[:] = _background_rgb_for(detection)
-    for k in selected:
+    for k in model_selected:
         mask = channels[..., k - 1] > 0
         canvas_rgb[mask] = np.clip(palette[k], 0, 255).astype(np.uint8)
 
@@ -162,5 +178,42 @@ def select_and_reconstruct(
 
     return ChannelSelection(
         reconstructed_bgr=reconstructed_bgr, selected_channels=selected, probs=probs,
-        channels=channels, palette=palette,
+        channels=channels, palette=palette, flake_kept_channels=flake_kept,
     )
+
+
+def _clusters_of_flakes(channels: np.ndarray, contours_px: list, min_fraction: float,
+                        min_enrichment: float, exclude: list[int]) -> list[int]:
+    """Clusters (1-indexed, not in exclude) that make up part of a detected
+    flake: covering at least min_fraction of its area, and concentrated on it
+    -- that share at least min_enrichment times the cluster's share of the
+    whole image. The second test keeps out the substrate (most of the image,
+    but also the edge of every flake outline). The flakes come from
+    flake_detection, which the channel model never sees: a flake's own colours
+    are kept even when the model scores them low (e.g. a flake colour close to
+    the substrate's)."""
+    h, w = channels.shape[:2]
+    image_share = (channels > 0).reshape(-1, channels.shape[2]).mean(axis=0)
+    kept = set()
+    for contour in contours_px:
+        pts = np.round(np.asarray(contour, dtype=np.float64)).astype(np.int32).reshape(-1, 1, 2)
+        if len(pts) < 3:
+            continue
+        x, y, bw, bh = cv2.boundingRect(pts)
+        x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + bw, w), min(y + bh, h)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.drawContours(mask, [pts - [x0, y0]], -1, 1, thickness=cv2.FILLED)
+        inside = mask > 0
+        area = int(inside.sum())
+        if area == 0:
+            continue
+        crop = channels[y0:y1, x0:x1]
+        for k in range(channels.shape[2]):
+            if k + 1 in exclude or k + 1 in kept:
+                continue
+            share = (crop[..., k][inside] > 0).sum() / area
+            if share >= min_fraction and share >= min_enrichment * image_share[k]:
+                kept.add(k + 1)
+    return sorted(kept)
