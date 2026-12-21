@@ -81,6 +81,9 @@
   "flake_layer_palette": [],
   "palette_quantize_step": 24,
 
+  "_comment_place_images_without_flakes": "If true, all_code.py sends EVERY input image to grid_preperation (and places it), not only images with at least one chosen flake.",
+  "place_images_without_flakes": false,
+
   "_comment_output": "template_cif_path is only ever read, never modified in place -- it's copied once into --output and every placement is spliced into that working copy. Set to null to skip placement entirely (same effect as --no-placement).",
   "template_cif_path": "grid_preperation/JJ0001_template.cif",
   "marker_template_path": "JJ0001_UR_marker_template.png",

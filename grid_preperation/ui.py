@@ -24,6 +24,13 @@ produce this on its own -- find_top_markers's own validation requires a
 horizontal pair, see markers._select_pair -- so it's a manual-only
 correction, same as a position override).
 
+An "Absolute CAD position" tick (with red X / red Y / red->green distance
+fields, in um) replaces the filename's grid ID for this image: calibration
+then puts the red cross at that CAD position and the green one that
+distance away along the grid step the layout toggle names (see
+MarkerPair.left_um / calibration.cad_marker_positions). The fields are
+prefilled with the position the filename implies.
+
 Per-image "Save Changes" writes marker_overrides/<stem>.json (see
 markers.write_marker_override) -- a PERMANENT override: every future run of
 grid_preperation.run, interactive or not, uses this saved position/drop
@@ -69,6 +76,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageTk
 
+from . import calibration
 from .markers import MarkerPair, MarkerStageResult, load_marker_override, write_marker_override
 
 _RED = (0, 0, 255)      # BGR -- left_px (filename/grid marker), matches draw_marker_centers
@@ -94,7 +102,8 @@ _NUDGE_STEP_PX = 1
 _NUDGE_STEP_PX_FAST = 10  # with Shift held
 
 Point = tuple[float, float]
-State = tuple[Point, Point, bool, str]  # (left_px, right_px, dropped, direction)
+Cad = tuple[float, float, float]  # (red X_um, red Y_um, red->green distance_um) -- typed-in CAD position
+State = tuple[Point, Point, bool, str, 'Cad | None']  # (left_px, right_px, dropped, direction, cad)
 
 _VERTICAL_DIRECTION = 'row+1'  # green one row BELOW red -- i.e. green below red, see module docstring
 _DEFAULT_DIRECTION = 'col+1'
@@ -118,8 +127,10 @@ def _seed_positions(chan_sel) -> tuple[Point, Point]:
 
 
 class AlignmentReviewUI:
-    def __init__(self, root: tk.Tk, stages: list[MarkerStageResult], overrides_dir: Path, grid_pitch_um: float):
+    def __init__(self, root: tk.Tk, stages: list[MarkerStageResult], overrides_dir: Path, grid_pitch_um: float,
+                 config=None):
         self.root = root
+        self.config = config  # CifExportConfig; prefills the CAD fields from the filename's grid ID
         self.stages = stages
         self.overrides_dir = Path(overrides_dir)
         self.grid_pitch_um = grid_pitch_um
@@ -140,16 +151,22 @@ class AlignmentReviewUI:
         for stage in self.stages:
             base_pos = (stage.marker_pair.left_px, stage.marker_pair.right_px) if stage.marker_pair \
                 else _seed_positions(stage.chan_sel)
-            base: State = (base_pos[0], base_pos[1], False, _DEFAULT_DIRECTION)
+            base: State = (base_pos[0], base_pos[1], False, _DEFAULT_DIRECTION, None)
             self._original.append(base)
             override = load_marker_override(self.overrides_dir, stage.img_path.stem)
             if override is not None:
-                if override.marker_pair is not None:
-                    pos = (override.marker_pair.left_px, override.marker_pair.right_px)
-                    direction = override.marker_pair.direction
+                mp = override.marker_pair
+                cad: Cad | None = None
+                if mp is not None:
+                    pos = (mp.left_px, mp.right_px)
+                    direction = mp.direction
+                    if mp.left_um is not None:
+                        cad = (float(mp.left_um[0]), float(mp.left_um[1]),
+                               float(mp.distance_um) if mp.distance_um is not None
+                               else self._default_distance(direction))
                 else:
                     pos, direction = base_pos, _DEFAULT_DIRECTION
-                saved: State | None = (pos[0], pos[1], override.dropped, direction)
+                saved: State | None = (pos[0], pos[1], override.dropped, direction, cad)
             else:
                 saved = None
             self._saved.append(saved)
@@ -208,8 +225,8 @@ class AlignmentReviewUI:
         root.bind_all('<Up>', self._on_key_up)
         root.bind_all('<Down>', self._on_key_down)
         root.bind_all('<Return>', lambda e: self._save())
-        root.bind_all('<KeyPress-o>', lambda e: self._toggle_view())
-        root.bind_all('<KeyPress-O>', lambda e: self._toggle_view())
+        root.bind_all('<KeyPress-o>', lambda e: None if self._typing(e) else self._toggle_view())
+        root.bind_all('<KeyPress-O>', lambda e: None if self._typing(e) else self._toggle_view())
 
         bottom = ttk.Frame(root, padding=(6, 8))
         bottom.pack(side='top', fill='x')
@@ -225,6 +242,24 @@ class AlignmentReviewUI:
         self.direction_btn.pack(side='left', padx=10)
         self.view_btn = ttk.Button(action_row, text="Show Original (O)", command=self._toggle_view)
         self.view_btn.pack(side='left', padx=10)
+
+        # Absolute CAD position of the red cross + red->green distance,
+        # replacing the filename's grid ID for this image (MarkerPair.left_um).
+        cad_row = ttk.Frame(bottom)
+        cad_row.pack(side='top', pady=(0, 6))
+        self.cad_on = tk.BooleanVar(root, value=False)
+        ttk.Checkbutton(cad_row, text="Absolute CAD position:", variable=self.cad_on,
+                        command=self._on_cad_toggle).pack(side='left', padx=(0, 6))
+        self.cad_vars = [tk.StringVar(root) for _ in range(3)]
+        self.cad_entries: list[ttk.Entry] = []
+        for label, var in zip(("red X (µm)", "red Y (µm)", "red→green distance (µm)"), self.cad_vars):
+            ttk.Label(cad_row, text=label).pack(side='left', padx=(8, 2))
+            entry = ttk.Entry(cad_row, textvariable=var, width=10)
+            entry.pack(side='left')
+            entry.bind('<KeyRelease>', lambda e: self._on_cad_edit())
+            self.cad_entries.append(entry)
+        self.cad_info = ttk.Label(cad_row, text="", foreground='#555555')
+        self.cad_info.pack(side='left', padx=10)
         skip_row = ttk.Frame(bottom)
         skip_row.pack(side='top')
         ttk.Button(skip_row, text="Save All & Continue", command=self._save_all).pack(side='left', padx=4)
@@ -242,9 +277,78 @@ class AlignmentReviewUI:
         )
         self.status.pack(side='top', fill='x')
 
+        self._sync_cad_fields()
         self._render()
 
     # -- helpers --------------------------------------------------------
+
+    def _default_distance(self, direction: str) -> float:
+        """The grid's own marker-to-marker distance along `direction` (um)."""
+        if self.config is not None:
+            try:
+                return math.hypot(*calibration.grid_step_um(direction, self.config))
+            except (calibration.CalibrationError, ValueError):
+                pass
+        return self.grid_pitch_um
+
+    def _filename_cad(self, i: int, direction: str) -> Cad | None:
+        """The CAD values the filename's grid ID implies (to prefill the
+        fields), or None if the filename is not a grid ID or there is no config."""
+        if self.config is None:
+            return None
+        try:
+            left_id = calibration.left_id_from_filename(self.stages[i].img_path)
+            x, y = calibration._placement_um(left_id, self.config)
+        except (calibration.CalibrationError, ValueError):
+            return None
+        return x, y, self._default_distance(direction)
+
+    @staticmethod
+    def _typing(event=None) -> bool:
+        """True when the key event comes from a text field, so the global
+        arrow/O bindings leave the typing alone (Enter still saves)."""
+        widget = event.widget if event is not None else None
+        return isinstance(widget, (tk.Entry, ttk.Entry))
+
+    def _sync_cad_fields(self) -> None:
+        """Show the current image's CAD state in the checkbox/fields."""
+        left, right, dropped, direction, cad = self._current[self.idx]
+        self.cad_on.set(cad is not None)
+        values = cad or self._filename_cad(self.idx, direction)
+        for var, v in zip(self.cad_vars, values or ("", "", "")):
+            var.set(f"{v:g}" if v != "" else "")
+        for entry in self.cad_entries:
+            entry.state(['!disabled'] if cad is not None else ['disabled'])
+
+    def _parse_cad(self) -> Cad | None:
+        try:
+            x, y, d = (float(v.get()) for v in self.cad_vars)
+        except ValueError:
+            return None
+        if not all(math.isfinite(v) for v in (x, y, d)) or d <= 0:
+            return None
+        return x, y, d
+
+    def _on_cad_toggle(self) -> None:
+        left, right, dropped, direction, cad = self._current[self.idx]
+        if self.cad_on.get():
+            new_cad = self._parse_cad()
+            if new_cad is None:   # nothing usable typed yet: start from the filename's position
+                new_cad = self._filename_cad(self.idx, direction) or (0.0, 0.0, self._default_distance(direction))
+        else:
+            new_cad = None
+        self._current[self.idx] = (left, right, dropped, direction, new_cad)
+        self._sync_cad_fields()
+        self._render()
+
+    def _on_cad_edit(self) -> None:
+        if not self.cad_on.get():
+            return
+        new_cad = self._parse_cad()
+        if new_cad is not None:
+            left, right, dropped, direction, _ = self._current[self.idx]
+            self._current[self.idx] = (left, right, dropped, direction, new_cad)
+        self._render(cad_invalid=new_cad is None)
 
     def _baseline(self, i: int) -> State:
         return self._saved[i] if self._saved[i] is not None else self._original[i]
@@ -287,9 +391,9 @@ class AlignmentReviewUI:
 
     # -- rendering --------------------------------------------------------
 
-    def _render(self) -> None:
+    def _render(self, cad_invalid: bool = False) -> None:
         stage = self.stages[self.idx]
-        left, right, dropped, direction = self._current[self.idx]
+        left, right, dropped, direction, cad = self._current[self.idx]
         raw_bgr = self._view_bgr()  # magnifier crops from this -- see below
         image_bgr = raw_bgr.copy()
         for pos, color in ((left, _RED), (right, _GREEN)):
@@ -369,11 +473,21 @@ class AlignmentReviewUI:
         dx, dy = right[0] - left[0], right[1] - left[1]
         separation = math.hypot(dx, dy)
         angle_deg = math.degrees(math.atan2(dy, dx))
-        scale_txt = f"{self.grid_pitch_um / separation:.4f}" if separation > 0 else "n/a"
+        pair_um = cad[2] if cad else self._default_distance(direction)
+        scale_txt = f"{pair_um / separation:.4f}" if separation > 0 else "n/a"
         self.readout_label.config(
             text=f"left=({left[0]:8.2f}, {left[1]:8.2f})   right=({right[0]:8.2f}, {right[1]:8.2f})   "
                  f"separation={separation:8.2f}px   angle={angle_deg:7.2f}°   implied scale={scale_txt} um/px"
         )
+        if cad_invalid:
+            self.cad_info.config(text="invalid number (distance must be > 0) — keeping the last valid values",
+                                 foreground='#b00000')
+        elif cad is not None:
+            self.cad_info.config(text="calibration uses these, not the filename", foreground='#555555')
+        elif self._filename_cad(self.idx, direction) is None:
+            self.cad_info.config(text="filename is not a grid ID — tick to enter the position", foreground='#b00000')
+        else:
+            self.cad_info.config(text="off: position from the filename's grid ID", foreground='#555555')
 
     def _draw_magnifier(self, resized: np.ndarray, full_res_bgr: np.ndarray, center: Point, color: tuple) -> None:
         """Paste a zoomed crop of full_res_bgr around `center` (image-pixel
@@ -419,8 +533,9 @@ class AlignmentReviewUI:
         return (event.x - ox) / self._scale, (event.y - oy) / self._scale
 
     def _on_press(self, event: tk.Event) -> None:
+        self.canvas.focus_set()   # out of the CAD fields, so the arrow keys work on the image again
         px, py = self._to_image_px(event)
-        left, right, _, _ = self._current[self.idx]
+        left, right = self._current[self.idx][:2]
         grab_r = _GRAB_RADIUS_SCREEN_PX / self._scale
         dl = math.hypot(px - left[0], py - left[1])
         dr = math.hypot(px - right[0], py - right[1])
@@ -439,11 +554,11 @@ class AlignmentReviewUI:
         if self._dragging is None:
             return
         px, py = self._to_image_px(event)
-        left, right, dropped, direction = self._current[self.idx]
+        left, right, dropped, direction, cad = self._current[self.idx]
         if self._dragging == 'left':
-            self._current[self.idx] = ((px, py), right, dropped, direction)
+            self._current[self.idx] = ((px, py), right, dropped, direction, cad)
         else:
-            self._current[self.idx] = (left, (px, py), dropped, direction)
+            self._current[self.idx] = (left, (px, py), dropped, direction, cad)
         self._render()
 
     def _on_release(self, event: tk.Event) -> None:
@@ -453,12 +568,12 @@ class AlignmentReviewUI:
     # -- keyboard nudge -----------------------------------------------------
 
     def _nudge(self, dx: int, dy: int) -> None:
-        left, right, dropped, direction = self._current[self.idx]
+        left, right, dropped, direction, cad = self._current[self.idx]
         if self._selected == 'left':
             left = (left[0] + dx, left[1] + dy)
         else:
             right = (right[0] + dx, right[1] + dy)
-        self._current[self.idx] = (left, right, dropped, direction)
+        self._current[self.idx] = (left, right, dropped, direction, cad)
         self._render()
 
     @staticmethod
@@ -467,17 +582,21 @@ class AlignmentReviewUI:
         return _NUDGE_STEP_PX_FAST if shift_held else _NUDGE_STEP_PX
 
     def _on_key_left(self, event: tk.Event) -> None:
+        if self._typing(event):
+            return
         self._nudge(-self._step(event), 0) if self._selected else self._prev()
 
     def _on_key_right(self, event: tk.Event) -> None:
+        if self._typing(event):
+            return
         self._nudge(self._step(event), 0) if self._selected else self._next()
 
     def _on_key_up(self, event: tk.Event) -> None:
-        if self._selected:
+        if self._selected and not self._typing(event):
             self._nudge(0, -self._step(event))
 
     def _on_key_down(self, event: tk.Event) -> None:
-        if self._selected:
+        if self._selected and not self._typing(event):
             self._nudge(0, self._step(event))
 
     # -- navigation / actions -----------------------------------------------
@@ -486,6 +605,7 @@ class AlignmentReviewUI:
         if 0 <= new_idx < len(self.stages):
             self.idx = new_idx
             self._selected = None
+            self._sync_cad_fields()
             self._render()
 
     def _prev(self) -> None:
@@ -496,25 +616,27 @@ class AlignmentReviewUI:
 
     def _reset(self) -> None:
         self._current[self.idx] = self._baseline(self.idx)
+        self._sync_cad_fields()
         self._render()
 
     def _toggle_drop(self) -> None:
-        left, right, dropped, direction = self._current[self.idx]
-        self._current[self.idx] = (left, right, not dropped, direction)
+        left, right, dropped, direction, cad = self._current[self.idx]
+        self._current[self.idx] = (left, right, not dropped, direction, cad)
         self._render()
 
     def _toggle_direction(self) -> None:
-        left, right, dropped, direction = self._current[self.idx]
+        left, right, dropped, direction, cad = self._current[self.idx]
         new_direction = _DEFAULT_DIRECTION if direction != _DEFAULT_DIRECTION else _VERTICAL_DIRECTION
-        self._current[self.idx] = (left, right, dropped, new_direction)
+        self._current[self.idx] = (left, right, dropped, new_direction, cad)
         self._render()
 
     def _save_index(self, i: int) -> None:
         stage = self.stages[i]
-        left, right, dropped, direction = self._current[i]
+        left, right, dropped, direction, cad = self._current[i]
         write_marker_override(
             self.overrides_dir, stage.img_path.stem,
-            MarkerPair(left_px=left, right_px=right, direction=direction),
+            MarkerPair(left_px=left, right_px=right, direction=direction,
+                       left_um=cad[:2] if cad else None, distance_um=cad[2] if cad else None),
             dropped=dropped,
         )
         self._saved[i] = self._current[i]
@@ -551,7 +673,8 @@ class AlignmentReviewUI:
             self.root.destroy()
 
 
-def review_alignment(stages: list[MarkerStageResult], overrides_dir: str | Path, grid_pitch_um: float) -> None:
+def review_alignment(stages: list[MarkerStageResult], overrides_dir: str | Path, grid_pitch_um: float,
+                     config=None) -> None:
     """
     Launch the interactive alignment window over every image whose channel
     selection succeeded (an image with no reconstructed image has nothing to
@@ -570,7 +693,7 @@ def review_alignment(stages: list[MarkerStageResult], overrides_dir: str | Path,
         print("No images available to review — skipping interactive alignment review.")
         return
     root = tk.Tk()
-    AlignmentReviewUI(root, reviewable, Path(overrides_dir), grid_pitch_um)
+    AlignmentReviewUI(root, reviewable, Path(overrides_dir), grid_pitch_um, config)
     root.mainloop()
 
 
@@ -582,4 +705,4 @@ def maybe_review_alignment(stages: list[MarkerStageResult], overrides_dir: str |
     """
     if getattr(config, 'interactive_alignment', False):
         # the AA -> AB distance (grid_pitch_um on the classic grid), for the live scale readout
-        review_alignment(stages, overrides_dir, math.hypot(*config.grid_vectors()[1]))
+        review_alignment(stages, overrides_dir, math.hypot(*config.grid_vectors()[1]), config)

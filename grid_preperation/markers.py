@@ -89,6 +89,15 @@ class MarkerPair:
     ever comes from a human-set override (grid_preperation.ui's marker-
     direction toggle, for a real image where the two crosshairs are
     genuinely stacked one below the other rather than side by side)."""
+    left_um: Optional[tuple[float, float]] = None
+    """Absolute CAD position (X, Y in um) of the left/red marker, typed in
+    grid_preperation.ui. None = take it from the filename's grid ID (the
+    normal case). When set, calibration.calibrate uses it instead of the
+    filename, so the filename need not be a grid ID at all."""
+    distance_um: Optional[float] = None
+    """Distance (um) from the left/red to the right/green marker, used only
+    with left_um. The green marker lies that far from the red one along the
+    grid step `direction` names. None = the grid's own step length."""
 
 
 class MarkerDetectionError(Exception):
@@ -145,9 +154,13 @@ def load_marker_override(overrides_dir: Path, stem: str) -> Optional[MarkerOverr
     data = json.loads(path.read_text())
     marker_pair = None
     if 'left_px' in data and 'right_px' in data:
+        left_um = data.get('left_um')
+        distance_um = data.get('distance_um')
         marker_pair = MarkerPair(
             left_px=tuple(data['left_px']), right_px=tuple(data['right_px']),
             direction=data.get('direction', 'col+1'),
+            left_um=tuple(left_um) if left_um is not None else None,
+            distance_um=float(distance_um) if distance_um is not None else None,
         )
     return MarkerOverride(marker_pair=marker_pair, dropped=bool(data.get('dropped', False)))
 
@@ -172,6 +185,10 @@ def write_marker_override(
         data['left_px'] = list(marker_pair.left_px)
         data['right_px'] = list(marker_pair.right_px)
         data['direction'] = marker_pair.direction
+        if marker_pair.left_um is not None:
+            data['left_um'] = list(marker_pair.left_um)
+            if marker_pair.distance_um is not None:
+                data['distance_um'] = marker_pair.distance_um
     path.write_text(json.dumps(data, indent=2))
 
 

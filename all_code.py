@@ -239,14 +239,16 @@ def _finish_timing(output_folder: Path, timings: dict, pipeline_start: float, n_
     print(f"  -> {timing_path}")
 
 
-def _selected_from_results_json(detection_folder: Path) -> list[Path]:
-    """Images with at least one chosen flake, from a previous run's
-    flake_detection_results/results.json (kept in sync by the review UI)."""
+def _selected_from_results_json(detection_folder: Path, chosen_only: bool = True) -> list[Path]:
+    """Images with at least one chosen flake (every image listed, if not
+    chosen_only), from a previous run's flake_detection_results/results.json
+    (kept in sync by the review UI)."""
     results_path = detection_folder / 'results.json'
     if not results_path.exists():
         raise FileNotFoundError(f"--from-stage grid needs {results_path} from an earlier detection run")
     data = json.loads(results_path.read_text())
-    return [Path(r['image_path']) for r in data if any(f.get('chosen') for f in r['flakes'])]
+    return [Path(r['image_path']) for r in data
+            if not chosen_only or any(f.get('chosen') for f in r['flakes'])]
 
 
 def _remove_stale_outputs(cif_export_dir: Path, staged_stems: set[str]) -> None:
@@ -377,6 +379,17 @@ def _run_stages(
               f"using {detection_folder / 'results.json'} ===")
         selected_paths = _selected_from_results_json(detection_folder)
 
+    export_config = CifExportConfig.load(pipeline_config.grid_preperation_config_path)
+    if from_stage in ('detection', 'grid') and export_config.place_images_without_flakes:
+        # Every input image goes to grid_preperation, flakes or not.
+        if input_folder is not None and Path(input_folder).is_dir():
+            selected_paths = sorted(p for p in Path(input_folder).iterdir()
+                                    if p.suffix.lower() in SUPPORTED_EXTENSIONS)
+        else:   # --from-stage grid without an input folder: every image results.json knows
+            selected_paths = _selected_from_results_json(detection_folder, chosen_only=False)
+        print(f"place_images_without_flakes is on: staging all {len(selected_paths)} image(s), "
+              f"with or without chosen flakes")
+
     if from_stage in ('detection', 'grid'):
         if not selected_paths:
             print("\nNo images with qualifying flakes -- nothing to pass to grid_preperation.")
@@ -391,7 +404,6 @@ def _run_stages(
             shutil.copy2(src, staging_dir / src.name)
         print(f"\n{len(selected_paths)} image(s) with qualifying flakes -> staged in {staging_dir}")
 
-    export_config = CifExportConfig.load(pipeline_config.grid_preperation_config_path)
     if template_override is not None:
         export_config.template_cif_path = str(template_override)
     if no_placement:

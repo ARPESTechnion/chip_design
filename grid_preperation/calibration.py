@@ -109,6 +109,33 @@ def second_marker_id(first_id: str, direction: str = 'col+1') -> str:
     return chr(ord('A') + new_row) + chr(ord('A') + new_col)
 
 
+def grid_step_um(direction: str, config: CifExportConfig) -> tuple[float, float]:
+    """The (dx, dy) um vector from one marker to the next along `direction`
+    (see _DIRECTION_STEPS), from the configured grid."""
+    if direction not in _DIRECTION_STEPS:
+        raise CalibrationError(
+            f"unknown marker direction {direction!r} (expected one of {sorted(_DIRECTION_STEPS)})"
+        )
+    row_step, col_step = _DIRECTION_STEPS[direction]
+    _, (cx, cy), (rx, ry) = config.grid_vectors()
+    return col_step * cx + row_step * rx, col_step * cy + row_step * ry
+
+
+def cad_marker_positions(
+    markers: MarkerPair, config: CifExportConfig,
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """(left_um, right_um) for a pair with a typed-in absolute CAD position
+    (MarkerPair.left_um): the right marker lies distance_um away (default:
+    the grid step's own length) along the grid step `direction` names."""
+    sx, sy = grid_step_um(markers.direction, config)
+    step_len = math.hypot(sx, sy)
+    distance = markers.distance_um if markers.distance_um is not None else step_len
+    if distance <= 0:
+        raise CalibrationError(f"marker distance must be positive, got {distance}")
+    lx, ly = markers.left_um
+    return (lx, ly), (lx + sx / step_len * distance, ly + sy / step_len * distance)
+
+
 @dataclass
 class Calibration:
     left_id: str
@@ -154,10 +181,15 @@ def calibrate(
     marker pixel positions. Raises CalibrationError on any base-case
     violation (bad filename, grid edge, etc.) — callers should alert & skip.
     """
-    left_id = left_id_from_filename(image_path)
-    right_id = second_marker_id(left_id, markers.direction)
-    left_um = _placement_um(left_id, config)
-    right_um = _placement_um(right_id, config)
+    if markers.left_um is not None:
+        left_um, right_um = cad_marker_positions(markers, config)
+        left_id = f"CAD ({left_um[0]:g}, {left_um[1]:g}) um"
+        right_id = f"CAD ({right_um[0]:g}, {right_um[1]:g}) um"
+    else:
+        left_id = left_id_from_filename(image_path)
+        right_id = second_marker_id(left_id, markers.direction)
+        left_um = _placement_um(left_id, config)
+        right_um = _placement_um(right_id, config)
 
     dx_px = markers.right_px[0] - markers.left_px[0]
     dy_px = markers.right_px[1] - markers.left_px[1]

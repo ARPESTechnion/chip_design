@@ -623,6 +623,14 @@ class CifExportConfig:
     # CIF output / placement                                              #
     # ------------------------------------------------------------------ #
 
+    place_images_without_flakes: bool = False
+    """If True, all_code.py passes EVERY input image to grid_preperation,
+    not only those with at least one chosen flake from flake_detection, so
+    images with no (usable) flakes are exported and placed on the chip too
+    (their channel-selected polygons). False = the old behaviour: images
+    without a chosen flake are left out. Running grid_preperation.run on
+    its own always processes every image in --input_folder."""
+
     template_cif_path: Optional[str] = "grid_preperation/BaseGrid.cif"
     """Master CIF to splice exported polygons into. If None, only per-image
     CIF files are written and no placement is attempted."""
