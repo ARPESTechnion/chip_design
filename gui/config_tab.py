@@ -84,6 +84,8 @@ class StageForm(QWidget):
         self.loaded = None
         self.rows: dict[str, _Row] = {}
         self._dirty = False
+        self._mode_hidden: set[str] = set()    # colour ranges the chosen *_color_mode doesn't use
+        self._filter = (False, '')             # (show_advanced, text) of the last apply_filter
 
         v = QVBoxLayout(self)
         self.file_label = QLabel()
@@ -241,31 +243,30 @@ class StageForm(QWidget):
         self.dirty_changed.emit(self._dirty)
 
     def _apply_dependencies(self) -> None:
-        """Grey out fields that the current values make unused: the
-        placement-search fields unless strategy == 'search', and each colour
-        range that its *_color_mode doesn't select."""
+        """Grey out the placement-search fields unless strategy == 'search',
+        and hide each colour range that its *_color_mode doesn't select (RGB
+        mode shows only the RGB ranges, HSV mode only the HSV ones)."""
         if 'search.strategy' in self.rows:
             on = self.rows['search.strategy'].editor.value() == 'search'
             for k, row in self.rows.items():
                 if k.startswith('search.') and k != 'search.strategy':
                     row.container.setEnabled(on)
                     row.label.setEnabled(on)
+        hidden = set()
         for mode_key, ranges in MODE_RANGES.items():
             if mode_key not in self.rows:
                 continue
             mode = self.rows[mode_key].editor.value()
             for value, keys in ranges.items():
                 for key in (keys,) if isinstance(keys, str) else keys:
-                    if key not in self.rows:
-                        continue
-                    row, on = self.rows[key], value == mode
-                    row.container.setEnabled(on)
-                    row.label.setEnabled(on)
-                    tip = self.rows[key].editor.toolTip().split('<br><i>')[0]
-                    note = '' if on else f"<br><i>Not used: {mode_key} is '{mode}'.</i>"
-                    row.label.setToolTip(tip + note)
+                    if key in self.rows and value != mode:
+                        hidden.add(key)
+        if hidden != self._mode_hidden:
+            self._mode_hidden = hidden
+            self.apply_filter(*self._filter)
 
     def apply_filter(self, show_advanced: bool, text: str) -> None:
+        self._filter = (show_advanced, text)
         text = text.lower().strip()
         for box_title, box in self.groups.items():
             form: QFormLayout = box.layout()
@@ -274,7 +275,8 @@ class StageForm(QWidget):
                 if row.spec.section != box_title:
                     continue
                 show = (show_advanced or not row.spec.meta.get('advanced', False)) and \
-                    (not text or text in k.lower() or text in row.spec.doc.lower())
+                    (not text or text in k.lower() or text in row.spec.doc.lower()) and \
+                    k not in self._mode_hidden
                 form.setRowVisible(row.container, show)
                 visible_any |= show
             box.setVisible(visible_any)

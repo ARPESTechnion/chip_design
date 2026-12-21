@@ -82,18 +82,28 @@ runs, configures and inspects the same pipeline (see
 .\setup.ps1
 ```
 
+**Python 3.13 (64-bit) is required.** The pinned packages leave no other
+choice: `torch 2.6.0+cu124` and `matlabengine` for MATLAB R2026a support
+Python up to 3.13, `numpy 2.5.1` needs 3.12 or newer. A venv built from any
+other Python (e.g. a newer 3.14 that is first on PATH) fails to install.
+`setup.ps1` takes care of this: it finds Python 3.13 (the `py` launcher,
+PATH, or the default install folder), installs it with `winget` (per user,
+no admin) if it is missing, and builds the venv from it; an existing venv
+made with another Python version is rebuilt.
+
 Creates `.\venv` (reused if it already exists) and installs everything from
 the one `requirements.txt` — including the `torch`/`onnxruntime` ML stack
 `channels_model` needs, which is required even if you only run
 `grid_preperation`, not just `channels_model` training (see below).
 `.\setup.ps1 -Force` deletes and recreates an existing venv.
 
-Equivalent by hand:
+Equivalent by hand (with Python 3.13 installed):
 
 ```
-python -m venv venv
+py -3.13 -m venv venv
 venv\Scripts\activate                      # Windows
 pip install -r requirements.txt
+pip install "matlabengine==26.1.*"         # for MATLAB R2026a, see below
 ```
 
 `requirements.txt` pins CUDA-specific `torch`/`torchvision` wheels via
@@ -110,15 +120,19 @@ with the **Image Processing Toolbox**. Results are disk-cached per image, so
 MATLAB is only actually invoked the first time a given image is processed.
 
 `matlabengine` is version-locked 1:1 to a specific MATLAB release (e.g. a
-local R2026a needs exactly `matlabengine==26.1`), so `requirements.txt`
+local R2026a needs `matlabengine==26.1.*` -- PyPI has only the update
+versions such as 26.1.12, so an exact `==26.1` finds nothing), so `requirements.txt`
 deliberately does **not** pin it — `setup.ps1` detects your local MATLAB
 release (scanning `Program Files\MATLAB\R*`) and installs the matching
 `matlabengine` version itself. `setup.ps1` cannot install MATLAB itself (a
 licensed product) or confirm the Image Processing Toolbox is actually
 licensed (only that its files are present on disk); if it can't find a local
 MATLAB, or the version it installs doesn't match, install it by hand:
-`venv\Scripts\python.exe -m pip install matlabengine==<version>` — release
-`R20YYa` → `YY.1`, `R20YYb` → `YY.2` (e.g. `R2026a` → `26.1`).
+`venv\Scripts\python.exe -m pip install "matlabengine==<version>.*"` — release
+`R20YYa` → `YY.1`, `R20YYb` → `YY.2` (e.g. `R2026a` → `26.1.*`); or install
+the engine MATLAB ships: `venv\Scripts\python.exe -m pip install
+"C:\Program Files\MATLAB\R2026a\extern\engines\python"` (setup.ps1 falls
+back to this itself).
 
 **Trained model**: download it from the materials folder
 **https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=drive_link**
@@ -195,7 +209,9 @@ matter when tuning are hidden until you tick **Show advanced** (every Hall
 bar and Ring field is always shown); the placement search settings are among
 them, and are greyed out unless `strategy` is `search`. Each colour range
 (target flake colour, substrate, markers) has a mode field, `rgb` or `hsv`,
-and the range the mode does not use is greyed out. HSV ranges use the common
+and only the ranges of the chosen mode are shown: `rgb` hides the HSV range
+(and the extra HSV ranges), `hsv` hides the RGB ones. Switching the mode
+shows them again, with their values kept. HSV ranges use the common
 scale (H 0–360, S/V 0–100). The flake colour can have several ranges:
 **+ Add range…** under the main one picks another colour from an image and
 adds it (✕ removes one); a pixel matches if it is inside any of them.
@@ -219,7 +235,11 @@ channel the range is the 2nd–98th percentile of all selected pixels, so a few
 stray pixels don't stretch it. The wheel zooms (at the cursor) and right-drag
 pans. Big swatches show the range's min, max and the selection's mean colour,
 and **Show matching pixels** highlights everything the range catches in the
-image. **Use this range** (or Enter) puts the range into the field.
+image. **Show markers** shades the pixels flake detection treats as grid
+markers, with the detection settings on screen: the marker pixels themselves
+in magenta (alpha 0.5), and the ring around them (`marker_dilation_px`) more
+faintly — the same shading as the flake review window. **Use this range** (or
+Enter) puts the range into the field.
 
 ![Colour picker: two regions of substrate selected, matching pixels shown in cyan](docs/images/gui_color_picker.png)
 
@@ -235,6 +255,8 @@ saving it. The annotated image uses the colours of
 table lists every size-passing candidate with its scores; click a row to box
 that flake on the image. ◀ / ▶ (or Page Up / Page Down, or ← / → over the
 image) step through the input folder; **Browse…** tests any other image.
+**Show markers** (or **M**) shades the marker pixels on the test image, as in
+the colour picker.
 
 ### Grid preparation tab
 
@@ -445,8 +467,16 @@ and **Interactive alignment** below.
   flake material. Tune this first if detection is missing real flakes or
   flagging substrate as one.
 - **`marker_color_mode`** (`'rgb'`, default, or `'hsv'`) +
-  **`marker_rgb_range`**/**`marker_hsv_range`** — the grid-marker color,
-  removed from the candidate mask when `marker_removal_enabled` is on.
+  **`marker_rgb_range`**/**`marker_hsv_range`** — the grid-marker color.
+- **`marker_removal_enabled`** (default `True`), **`marker_bright_threshold`**,
+  **`marker_dilation_px`** (25) — marker pixels are those in the marker
+  colour range, or bright in every channel. With removal on, these pixels
+  are cut out of the flake mask, and a ring `marker_dilation_px` wide around
+  them is treated as "not empty substrate" when scoring isolation, so a
+  flake right next to a marker scores lower. The ring only affects
+  isolation: it never cuts a flake's outline, so turning removal on or off
+  doesn't change which candidates are found or their shapes, only their
+  isolation scores.
 - **`color_mode`** (`'hsv'` or `'rgb'`) + **`hsv_range`**/**`rgb_range`** — the
   target flake color used for scoring (not for the substrate mask above).
 - **`extra_hsv_ranges`**/**`extra_rgb_ranges`** (default `[]`) — more target
@@ -559,6 +589,12 @@ folder and every run's placements are spliced into that copy.
   automatically. Don't raise this casually — it exists because very-high-
   vertex-count polygons can break downstream CAD tooling.
 - **`output_dir`** — defaults to `<input_folder>/cif_export_results/` if unset.
+- **`place_images_without_flakes`** (default `False`) — `all_code.py` normally
+  passes only images with at least one chosen flake to grid preparation.
+  With `True` every input image is staged, so images with no (usable) flakes
+  are also exported and placed on the chip. (`grid_preperation.run` on its
+  own always processes every image in its input folder.) In the GUI it is
+  the tick in the grid preparation form.
 - **`interactive_alignment`** — if `True`, pauses between marker detection
   and everything downstream to let you manually drag-correct each image's
   two calibration crosshairs. See **Interactive alignment** below. Default
@@ -675,9 +711,17 @@ fit, and BE's flake did not.
   the JJ is shortened, down to `jj_length`, to keep it.
 - **Wide neck** 8.4 µm (`wide_neck_length`; the rules document's 4.4 was a
   mistake).
-- **One polygon per arm.** Each net (current, voltage, JJ) is written to the
-  CIF as a single polygon: its contact, traces and pads are placed and
-  checked as separate pieces, then merged on export, as fabrication prefers.
+- **Three parts, each on its own layer** (main JJ settings, shown in the
+  GUI without Show advanced):
+  `layer_current_voltage` (40) for the current and voltage contacts with
+  their traces and pads; `layer_jj_contact` (41) for the JJ lead to the
+  T-junction and the two traces from the T to the pads; `layer_jj_pads` (40)
+  for the two JJ pads only. Touching pieces of one net on the same layer are
+  merged into one polygon, as fabrication prefers (so with the defaults each
+  current/voltage arm is one polygon, and the JJ pads are separate from the
+  JJ traces). When the JJ traces and pads are on different layers, each
+  trace runs `trace_pad_overlap` (15 µm) into its pad, so the two layers
+  overlap.
 - **Design 2** (long side along the JJ direction). The contacts turn with
   the flake: the current contact across its far end, the voltage contact
   2 µm further in. The JJ stays along the JJ direction, at the JJ end.
@@ -756,7 +800,8 @@ never turn one *off* if a config file already has it `true`.
 also being on — the master switch always has the final say.
 
 This runs `flake_detection` on every image, stages the ones with at least
-one qualifying flake into `<output>/selected_for_grid_preperation/`, runs
+one qualifying flake (every image, with the grid config's
+`place_images_without_flakes`) into `<output>/selected_for_grid_preperation/`, runs
 `grid_preperation` on that staged set, then `contact_placement` on the
 placed flakes. Outputs land under:
 
@@ -854,6 +899,8 @@ debris — the pipeline keeps no geometry for those at all).
 | Previous / next image | `◀`/`▶` buttons, or `←`/`→` keys |
 | Save Changes | Rewrites this image's `contours/<stem>.json` (what `grid_preperation` reads) and `scores/<stem>.txt` to the currently-chosen flakes only, and rewrites `results.json` (which keeps every flake either way, chosen or not, for later inspection). Button, or `Enter` |
 | Reset Changes | Reverts the current image to whatever was last saved to disk |
+| Unchoose All | Rejects every flake in the current image (unsaved until you Save) |
+| Show markers | Tick (or `M`) to shade the pixels detection treats as grid markers: the marker pixels in magenta at alpha 0.5, the isolation ring around them (`marker_dilation_px`) more faintly. Stays on across images |
 | Skip All | Ends the review (always asks "are you sure?" first) — any image whose edits were never explicitly saved is left exactly as `detect_flakes()` originally wrote it |
 
 Changes only take effect for `grid_preperation`/`contact_placement` runs
@@ -931,6 +978,17 @@ yellow guide cross through the exact position for judging fine alignment by
 eye, plus a small color-matched cross marking the position itself. A live
 readout under the title also shows both crosses' exact pixel coordinates and
 the separation/angle/implied `scale_um_per_px` they'd produce.
+
+**Absolute CAD position.** Calibration normally takes the red cross's chip
+position from the image's grid ID (its filename) and the green one from one
+grid step over. Tick **Absolute CAD position** to type them instead: the red
+cross's CAD **X** and **Y** (µm) and the **red → green distance** (µm, along
+the grid step from the red marker to the green one). The fields start with
+the values the filename gives (when it is a grid ID). Use it for an image whose name is wrong or not a grid ID, or a marker
+off the regular grid. The typed values are saved with the override
+(`marker_overrides/<stem>.json`, `left_um` / `distance_um`) and used by every
+later run; the image's filename is then not checked. While typing in a
+field, the arrow keys and `O` act on the field, not on the crosses.
 
 Like flake_detection's review, changes only take effect for runs that
 happen *after* you Save — a saved override or drop decision persists across

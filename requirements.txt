@@ -1,18 +1,25 @@
+# Python 3.13 (64-bit) is REQUIRED -- setup.ps1 finds or installs it and
+# builds the venv from it. Older/newer versions fail on these pins:
+#   torch 2.6.0+cu124 / torchvision 0.21.0+cu124: wheels for Python <= 3.13 only
+#   matlabengine for MATLAB R2026a (26.1.x):        Python < 3.14
+#   numpy 2.5.1, scipy (via scikit-learn):           Python >= 3.12
+# Every version below is pinned to the set the working environment uses.
+
 opencv-python==5.0.0.93
 numpy==2.5.1
 # matlabengine is intentionally NOT pinned here -- it's version-locked 1:1 to
-# a specific local MATLAB release (e.g. R2026a needs exactly matlabengine==26.1;
-# a different release needs a different matlabengine version), so a single
-# hardcoded pin in this shared file would silently be wrong for anyone not on
-# that one release. setup.ps1 detects your local MATLAB release and installs
-# the matching matlabengine version itself; installing this file directly
-# (not via setup.ps1) skips matlabengine entirely -- install it by hand
-# afterward, see README.md's Setup section.
+# a specific local MATLAB release (R2026a -> matlabengine 26.1.x, a different
+# release needs a different matlabengine version), so a single hardcoded pin
+# in this shared file would silently be wrong for anyone not on that one
+# release. setup.ps1 detects your local MATLAB release and installs the
+# matching matlabengine itself; installing this file directly (not via
+# setup.ps1) skips matlabengine entirely -- install it by hand afterward, see
+# README.md's Setup section.
 shapely==2.1.2
 Pillow==12.2.0
 
 # GUI only (python -m gui); the pipeline itself runs without it
-PySide6
+PySide6==6.12.1
 
 # ML / channels_model stack -- needed even if you only run grid_preperation
 # (not just channels_model training): grid_preperation/channel_selection.py
@@ -20,10 +27,10 @@ PySide6
 --extra-index-url https://download.pytorch.org/whl/cu124
 torch==2.6.0+cu124
 torchvision==0.21.0+cu124
-onnx
-onnxruntime-gpu
-scikit-learn
-tqdm
+onnx==1.22.0
+onnxruntime-gpu==1.27.0
+scikit-learn==1.9.0
+tqdm==4.69.0
 
 # --extra-index-url above pins CUDA 12.4 wheels for torch/torchvision --
 # edit that line first if you're on a different CUDA version, or just

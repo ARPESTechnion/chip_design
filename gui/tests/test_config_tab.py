@@ -107,15 +107,23 @@ class TestStageForms(unittest.TestCase):
             form.load(dst)
             ed = form.rows['extra_hsv_ranges'].editor
             self.assertEqual(ed.value(), [])
-            # greyed out unless color_mode is the matching one
+            # hidden unless color_mode is the matching one (rows and their labels)
             mode = form.rows['color_mode'].editor
             original = mode.value()
+            hidden = lambda k: form.rows[k].container.isHidden() and form.rows[k].label.isHidden()
             mode.set_value('rgb')
-            self.assertFalse(form.rows['extra_hsv_ranges'].container.isEnabled())
-            self.assertTrue(form.rows['extra_rgb_ranges'].container.isEnabled())
+            self.assertTrue(hidden('extra_hsv_ranges') and hidden('hsv_range'))
+            self.assertFalse(hidden('extra_rgb_ranges') or hidden('rgb_range'))
             mode.set_value('hsv')
-            self.assertTrue(form.rows['extra_hsv_ranges'].container.isEnabled())
-            self.assertFalse(form.rows['extra_rgb_ranges'].container.isEnabled())
+            self.assertFalse(hidden('extra_hsv_ranges') or hidden('hsv_range'))
+            self.assertTrue(hidden('extra_rgb_ranges') and hidden('rgb_range'))
+            form.apply_filter(True, '')                     # the filter keeps them hidden
+            self.assertTrue(hidden('rgb_range'))
+            form.apply_filter(True, 'rgb')                  # even when the search text matches them
+            self.assertTrue(hidden('rgb_range'))
+            mode.set_value('rgb')
+            self.assertFalse(hidden('rgb_range'))
+            form.apply_filter(False, '')
             mode.set_value(original)
             ed.add_range(HSVRange(100, 140, 50, 100, 50, 100))
             ed.add_range(HSVRange(10, 20, 30, 40, 50, 60))
