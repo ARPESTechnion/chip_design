@@ -17,6 +17,12 @@ which stage it originally failed. Only contours that failed the size filter
 FlakeMetrics at all -- those are dust/noise/grid-marker debris in bulk, with
 no geometry here to bring them back with.
 
+"Unchoose All" rejects every flake in the current image (saved only on
+Save Changes, like a click). The "Show markers" tick (M key) shades, at
+alpha 0.5, every marker pixel (marker colour + bright crosshair arms; never
+part of a flake) and, at alpha 0.25, the marker_dilation_px ring around them
+(left out of isolation only) -- needs the DetectionConfig.
+
 Per-image "Save Changes" rewrites that image's own contours/<stem>.json
 (the exact file grid_preperation reads) and scores/<stem>.txt to the
 currently-chosen flakes only, and rewrites the shared results.json (which
@@ -46,7 +52,10 @@ import cv2
 import numpy as np
 from PIL import Image, ImageTk
 
-from .detector import ImageResult, write_contours_json, write_results_json, write_scores_txt
+from .detector import (
+    ImageResult, marker_masks, shade_markers, write_contours_json, write_results_json,
+    write_scores_txt,
+)
 
 _GREEN = (0, 210, 0)    # BGR -- chosen
 _RED = (0, 0, 230)      # BGR -- rejected
@@ -61,8 +70,10 @@ class FlakeReviewUI:
         all_results: list[ImageResult],
         reviewable: list[ImageResult],
         output_folder: Path,
+        config=None,
     ):
         self.root = root
+        self.config = config  # DetectionConfig; needed only for the "Show markers" overlay
         self.all_results = all_results
         self.images = reviewable
         self.output_folder = output_folder
@@ -81,6 +92,8 @@ class FlakeReviewUI:
         self._scale = 1.0
         self._offset = (0, 0)
         self._bgr_cache: dict[int, np.ndarray] = {}
+        self._marker_cache: dict[int, tuple | None] = {}
+        self.show_markers = tk.BooleanVar(root, value=False)
 
         root.title("Flake Detection — Review")
         try:
@@ -140,6 +153,8 @@ class FlakeReviewUI:
         root.bind_all('<Left>', lambda e: self._prev())
         root.bind_all('<Right>', lambda e: self._next())
         root.bind_all('<Return>', lambda e: self._save())
+        root.bind_all('<KeyPress-m>', lambda e: self._toggle_markers())
+        root.bind_all('<KeyPress-M>', lambda e: self._toggle_markers())
 
         bottom = ttk.Frame(root, padding=(6, 8))
         bottom.pack(side='top', fill='x')
@@ -151,6 +166,13 @@ class FlakeReviewUI:
         ttk.Button(
             action_row, text="Save Changes", style='Big.TButton', command=self._save,
         ).pack(side='left', padx=10)
+        ttk.Button(action_row, text="Unchoose All", command=self._unchoose_all).pack(side='left', padx=10)
+        marker_tick = ttk.Checkbutton(
+            action_row, text="Show markers (M)", variable=self.show_markers, command=self._render,
+        )
+        marker_tick.pack(side='left', padx=10)
+        if config is None or not config.marker_removal_enabled:
+            marker_tick.state(['disabled'])
         skip_row = ttk.Frame(bottom)
         skip_row.pack(side='top')
         ttk.Button(skip_row, text="Save All & Continue", command=self._save_all).pack(side='left', padx=4)
@@ -159,7 +181,7 @@ class FlakeReviewUI:
         self.status = ttk.Label(
             root,
             text="Click a flake to toggle chosen (green) / rejected (red).  "
-                 "←/→: prev/next image.  Enter: save changes.",
+                 "←/→: prev/next image.  Enter: save changes.  M: show/hide marker pixels.",
             padding=(6, 0),
         )
         self.status.pack(side='top', fill='x')
@@ -188,9 +210,22 @@ class FlakeReviewUI:
             self._bgr_cache[idx] = img
         return self._bgr_cache[idx]
 
+    def _marker_mask(self, idx: int) -> np.ndarray | None:
+        """The pixels detection removed as markers on image `idx` (same
+        blur + mask as detect_flakes), or None when there is no config or
+        marker removal is off."""
+        if self.config is None:
+            return None
+        if idx not in self._marker_cache:
+            self._marker_cache[idx] = marker_masks(self._load_image(idx), self.config)
+        return self._marker_cache[idx]
+
     def _render(self) -> None:
         result = self.result
         image_bgr = self._load_image(self.idx).copy()
+
+        if self.show_markers.get():
+            image_bgr = shade_markers(image_bgr, self._marker_mask(self.idx))
 
         for f in result.flakes:
             color = _GREEN if f.chosen else _RED
@@ -265,6 +300,17 @@ class FlakeReviewUI:
     def _next(self) -> None:
         self._goto(self.idx + 1)
 
+    def _unchoose_all(self) -> None:
+        """Reject every flake in the current image (not saved until Save Changes)."""
+        for f in self.result.flakes:
+            f.chosen = False
+        self._render()
+
+    def _toggle_markers(self) -> None:
+        if self.config is not None and self.config.marker_removal_enabled:
+            self.show_markers.set(not self.show_markers.get())
+            self._render()
+
     def _reset(self) -> None:
         snapshot = self.saved[self.idx]
         for f in self.result.flakes:
@@ -315,7 +361,7 @@ class FlakeReviewUI:
             self.root.destroy()
 
 
-def review_results(results: list[ImageResult], output_folder: str | Path) -> None:
+def review_results(results: list[ImageResult], output_folder: str | Path, config=None) -> None:
     """
     Launch the interactive review window over every image that has at least
     one scored candidate (chosen or not -- results only ever includes an
@@ -324,13 +370,15 @@ def review_results(results: list[ImageResult], output_folder: str | Path) -> Non
     FlakeMetrics.chosen in place; only images the user explicitly Saves get
     their on-disk files rewritten (see FlakeReviewUI). Blocks until the
     window is closed (Skip All, or the window's own close button).
+
+    config (the DetectionConfig used) enables the "Show markers" overlay.
     """
     reviewable = sorted((r for r in results if r.flakes), key=lambda r: Path(r.image_path).name.lower())
     if not reviewable:
         print("No flakes to review — skipping interactive review.")
         return
     root = tk.Tk()
-    FlakeReviewUI(root, results, reviewable, Path(output_folder))
+    FlakeReviewUI(root, results, reviewable, Path(output_folder), config)
     root.mainloop()
 
 
@@ -342,4 +390,4 @@ def maybe_review(results: list[ImageResult], output_folder: str | Path, config) 
     unless the caller's own config explicitly asked for it.
     """
     if getattr(config, 'interactive_review', False):
-        review_results(results, output_folder)
+        review_results(results, output_folder, config)

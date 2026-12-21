@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import cv2
+import numpy as np
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -93,6 +94,9 @@ class DetectTestTab(QWidget):
         self.form = form if form is not None else StageForm('detection', QTextBrowser())
         self.form.edited.connect(self.schedule)
         self.form.dirty_changed.connect(lambda _d: self.schedule())   # revert / reload
+        # the colour picker's "Show markers" uses this form's current values
+        RangeEditor.detection_config_source = lambda: (
+            self.form.current_config() if self.form.loaded is not None else None)
 
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -127,6 +131,13 @@ class DetectTestTab(QWidget):
         self.original_check = QCheckBox('Show original')
         self.original_check.toggled.connect(self._show)
         pick.addWidget(self.original_check)
+        self.markers_check = QCheckBox('Show markers (M)')
+        self.markers_check.setToolTip('As the review window: marker pixels (marker colour + bright crosshair '
+                                      'arms, never part of a flake) shaded magenta at alpha 0.5, and the '
+                                      'marker_dilation_px ring around them (left out of isolation only) at '
+                                      '0.25. Uses the values on the left.')
+        self.markers_check.toggled.connect(lambda _c: self._show(keep_view=True))
+        pick.addWidget(self.markers_check)
         rv.addLayout(pick)
         self.status = QLabel('Choose an image.')
         self.status.setWordWrap(True)
@@ -156,11 +167,14 @@ class DetectTestTab(QWidget):
         for key, d in ((Qt.Key.Key_PageUp, -1), (Qt.Key.Key_PageDown, 1)):
             QShortcut(QKeySequence(key), self, lambda d=d: self.step_image(d),
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key.Key_M), self.view, self.markers_check.toggle,
+                  context=Qt.ShortcutContext.WidgetShortcut)
         for key, d in ((Qt.Key.Key_Left, -1), (Qt.Key.Key_Right, 1)):
             QShortcut(QKeySequence(key), self.view, lambda d=d: self.step_image(d),
                       context=Qt.ShortcutContext.WidgetShortcut)
         self._result = None
         self._annotated = None
+        self._marker_cache: tuple | None = None   # (key, mask) for the shown image + marker values
 
     # -------------------------------------------------------------- profile --
 
@@ -265,6 +279,8 @@ class DetectTestTab(QWidget):
             return
         self._annotated = annotated
         self._result = result
+        if self.markers_check.isChecked():
+            self._show(keep_view=True)   # the marker values may have changed too
         self.flakes.blockSignals(True)
         self.flakes.clearSelection()
         self.flakes.blockSignals(False)
@@ -284,13 +300,40 @@ class DetectTestTab(QWidget):
                                       f'{f.isolation_score:.2f}']):
                 self.flakes.setItem(r, c, QTableWidgetItem(text))
 
+    def _marker_mask(self):
+        """The marker mask of the shown image with the form's current values
+        (cached), or None if marker removal is off or a value is invalid."""
+        from flake_detection.detector import marker_masks
+        try:
+            cfg = self.form.current_config() if self.form.loaded is not None else None
+        except Exception:  # noqa: BLE001 -- an invalid value on the form: no overlay
+            cfg = None
+        if cfg is None or not cfg.marker_removal_enabled:
+            return None
+        key = (str(self.image), cfg.marker_color_mode, repr(cfg.marker_range()), cfg.marker_bright_threshold,
+               cfg.marker_dilation_px, cfg.blur_kernel_size)
+        if self._marker_cache is None or self._marker_cache[0] != key:
+            img = cv2.imdecode(np.fromfile(str(self.image), np.uint8), cv2.IMREAD_COLOR)
+            self._marker_cache = (key, None if img is None else marker_masks(img, cfg))
+        return self._marker_cache[1]
+
     def _show(self, keep_view: bool = False) -> None:
         if self.image is None:
             return
+        shade = self.markers_check.isChecked()
         if self.original_check.isChecked() or self._annotated is None:
-            self.view.set_image_file(self.image)
-            return
-        arr = self._annotated
+            if not shade:
+                self.view.set_image_file(self.image)
+                return
+            arr = cv2.imdecode(np.fromfile(str(self.image), np.uint8), cv2.IMREAD_COLOR)
+            if arr is None:
+                self.view.set_image_file(self.image)
+                return
+        else:
+            arr = self._annotated
+        if shade:
+            from flake_detection.detector import shade_markers
+            arr = shade_markers(arr, self._marker_mask())
         row = self.flakes.currentRow() if self.flakes.selectedItems() else -1
         if self._result is not None and 0 <= row < len(self._result.flakes):
             x, y, w, h = (int(v) for v in self._result.flakes[row].bbox)

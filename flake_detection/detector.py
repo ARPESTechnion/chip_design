@@ -7,7 +7,8 @@ Pipeline overview (one image at a time):
                        every pixel outside the substrate HSV range is a flake candidate.
                        Opening removes noise; closing is intentionally omitted so nearby
                        differently-colored objects (orange flake + green debris) are never
-                       merged. This mask is used for both contour detection and isolation.
+                       merged. Contours are found with only the markers' own pixels
+                       removed; isolation also removes the marker_dilation_px ring.
   3. Contours        — find connected non-substrate regions; filter by area, then by
                        border-touching (clipped by the frame) and solidity (irregular/
                        spiky shapes -- contour area / convex-hull area).
@@ -146,36 +147,111 @@ def _build_target_color_masks(image_bgr: np.ndarray, config: DetectionConfig) ->
 # Stage 2 — Candidate mask (substrate exclusion, opening only)                #
 # --------------------------------------------------------------------------- #
 
+def build_marker_core_mask(image_bgr: np.ndarray, config: DetectionConfig) -> np.ndarray | None:
+    """The marker pixels themselves -- marker colour (marker_range) or
+    bright (all channels >= marker_bright_threshold) -- WITHOUT the
+    dilation ring, or None when marker_removal_enabled is off. These are
+    removed from the contour mask: a marker pixel is never part of a flake.
+    Pass the blurred image, as detect_flakes does."""
+    if not config.marker_removal_enabled:
+        return None
+    # Pink dots
+    pink_mask = config.marker_range().in_range(image_bgr)
+    # White crosshair arms — all channels bright
+    t = config.marker_bright_threshold
+    bright_mask = cv2.inRange(
+        image_bgr,
+        np.array([t, t, t], dtype=np.uint8),
+        np.array([255, 255, 255], dtype=np.uint8),
+    )
+    return cv2.bitwise_or(pink_mask, bright_mask)
+
+
+def _dilate_markers(core: np.ndarray, config: DetectionConfig) -> np.ndarray:
+    if config.marker_dilation_px <= 0:
+        return core
+    k = config.marker_dilation_px * 2 + 1
+    return cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+
+
+def build_marker_mask(image_bgr: np.ndarray, config: DetectionConfig) -> np.ndarray | None:
+    """The marker pixels plus the ring of marker_dilation_px around them
+    (the bright-substrate halo), or None when marker_removal_enabled is off.
+    Removed from the ISOLATION mask only (see _build_candidate_mask): the
+    ring never cuts a flake's outline (see _build_contour_mask)."""
+    core = build_marker_core_mask(image_bgr, config)
+    return None if core is None else _dilate_markers(core, config)
+
+
+MARKER_SHADE_BGR = (255, 0, 255)   # magenta
+MARKER_SHADE_ALPHA = 0.5
+
+
+MARKER_RING_ALPHA = 0.25
+
+
+def marker_masks(image_bgr: np.ndarray, config: DetectionConfig) -> tuple[np.ndarray, np.ndarray] | None:
+    """(core, ring) for the "Show markers" views: core = the marker pixels
+    (removed from flakes), ring = the dilation ring around them (isolation
+    only). image_bgr is the ORIGINAL image -- blurred here as detect_flakes
+    does. None when marker_removal_enabled is off."""
+    core = build_marker_core_mask(blur_image(image_bgr, config), config)
+    if core is None:
+        return None
+    ring = cv2.bitwise_and(_dilate_markers(core, config), cv2.bitwise_not(core))
+    return core, ring
+
+
+def shade_markers(image_bgr: np.ndarray, masks: tuple[np.ndarray, np.ndarray] | None) -> np.ndarray:
+    """A copy of image_bgr with the marker pixels (masks[0]) blended toward
+    magenta at alpha 0.5 and the dilation ring (masks[1]) at alpha 0.25 --
+    the "Show markers" view of flake_detection.ui and the GUI."""
+    out = image_bgr.copy()
+    if masks is None:
+        return out
+    shade = np.array(MARKER_SHADE_BGR, dtype=np.float32)
+    for mask, alpha in zip(masks, (MARKER_SHADE_ALPHA, MARKER_RING_ALPHA)):
+        if mask.shape != image_bgr.shape[:2]:
+            continue
+        sel = mask > 0
+        out[sel] = (out[sel] * (1 - alpha) + shade * alpha).astype(np.uint8)
+    return out
+
+
+def blur_image(image_bgr: np.ndarray, config: DetectionConfig) -> np.ndarray:
+    """Stage 1 preprocessing: the Gaussian blur every mask is built from."""
+    return cv2.GaussianBlur(image_bgr, (config.blur_kernel_size, config.blur_kernel_size), 0)
+
+
+def _non_substrate_mask(image_bgr: np.ndarray, config: DetectionConfig, marker_mask) -> np.ndarray:
+    exclude = config.substrate_range().in_range(image_bgr)
+    if marker_mask is not None:
+        exclude = cv2.bitwise_or(exclude, marker_mask)
+    mask = cv2.bitwise_not(exclude)
+    noise_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    return cv2.morphologyEx(mask, cv2.MORPH_OPEN, noise_kernel)
+
+
 def _build_candidate_mask(image_bgr: np.ndarray, config: DetectionConfig) -> np.ndarray:
     """
-    Build a mask of all non-substrate, non-marker pixels (opening only — no closing).
+    The ISOLATION mask: all non-substrate pixels outside the markers and
+    their dilation ring (opening only — no closing). Neighbouring material
+    is counted on this mask (_compute_isolation_score; also
+    grid_preperation.polygons).
 
-    Pixels matching the substrate colour range OR the marker colour range
-    (each in RGB or HSV, per its *_color_mode) are treated as background.
-    The remainder are flake candidates.
+    Pixels matching the substrate colour range OR the marker mask
+    (build_marker_mask, ring included) are treated as background.
     """
-    exclude = config.substrate_range().in_range(image_bgr)
-    if config.marker_removal_enabled:
-        # Pink dots
-        pink_mask = config.marker_range().in_range(image_bgr)
-        # White crosshair arms — all channels bright
-        t = config.marker_bright_threshold
-        bright_mask = cv2.inRange(
-            image_bgr,
-            np.array([t, t, t], dtype=np.uint8),
-            np.array([255, 255, 255], dtype=np.uint8),
-        )
-        marker_mask = cv2.bitwise_or(pink_mask, bright_mask)
-        # Dilate to fill the bright-substrate halo around each marker
-        if config.marker_dilation_px > 0:
-            k = config.marker_dilation_px * 2 + 1
-            dil_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-            marker_mask = cv2.dilate(marker_mask, dil_kernel)
-        exclude = cv2.bitwise_or(exclude, marker_mask)
-    candidate_mask = cv2.bitwise_not(exclude)
-    noise_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    candidate_mask = cv2.morphologyEx(candidate_mask, cv2.MORPH_OPEN, noise_kernel)
-    return candidate_mask
+    return _non_substrate_mask(image_bgr, config, build_marker_mask(image_bgr, config))
+
+
+def _build_contour_mask(image_bgr: np.ndarray, config: DetectionConfig) -> np.ndarray:
+    """
+    The CONTOUR mask flakes are found in: all non-substrate pixels except
+    the marker pixels themselves (build_marker_core_mask) -- the dilation
+    ring is NOT removed here, so it never cuts a flake's outline.
+    """
+    return _non_substrate_mask(image_bgr, config, build_marker_core_mask(image_bgr, config))
 
 
 # --------------------------------------------------------------------------- #
@@ -438,18 +514,19 @@ def _process_image(
     image_gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
 
     # Stage 1: Preprocess
-    blurred = cv2.GaussianBlur(
-        image_bgr, (config.blur_kernel_size, config.blur_kernel_size), 0
-    )
+    blurred = blur_image(image_bgr, config)
 
-    # Stage 2: Candidate mask — all non-substrate material (opening only, no closing).
-    # Used for both contour detection and isolation scoring.
+    # Stage 2: Candidate masks — all non-substrate material (opening only, no closing).
+    # contour_mask (markers' own pixels removed) is where flakes are found;
+    # candidate_mask (markers + their dilation ring removed) is used for
+    # isolation scoring only, so the ring never cuts a flake's outline.
     # No closing here: closing would merge nearby differently-colored objects
     # (e.g. an orange flake adjacent to a green blob), producing mixed-color
     # candidates that corrupt both the color_fraction and isolation scores.
     # The color_fraction filter handles non-orange blobs naturally: green/blue
     # regions score near 0 and are dropped before any scoring takes place.
     candidate_mask = _build_candidate_mask(blurred, config)
+    contour_mask_all = _build_contour_mask(blurred, config)
 
     # Stage 3: Raw orange color mask(s) — used for color_fraction scoring only
     # (one per range in the default 'single' color_fraction_mode).
@@ -460,7 +537,7 @@ def _process_image(
     # interiors) rather than just the orange pixels, so a flake that transitions
     # from orange to gold to green is still found as one connected region.
     contours, _ = cv2.findContours(
-        candidate_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        contour_mask_all, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
     )
 
     img_h, img_w = candidate_mask.shape

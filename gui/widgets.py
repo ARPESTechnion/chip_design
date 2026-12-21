@@ -313,6 +313,8 @@ class _PickView(QGraphicsView):
         self.item = self.scene().addPixmap(pixmap)
         self.overlay = self.scene().addPixmap(QPixmap())
         self.overlay.setZValue(1)
+        self.marker_overlay = self.scene().addPixmap(QPixmap())   # "Show markers", under the match overlay
+        self.marker_overlay.setZValue(0.5)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setBackgroundBrush(QColor('#202020'))
         self._start: QPointF | None = None
@@ -384,7 +386,15 @@ PICK_HELP = (
     "<b>Shift</b>+drag adds more regions. For each channel ({chans}) the range is the 2nd–98th percentile of "
     "all selected pixels, so a few stray pixels don't stretch it. "
     "<b>Wheel</b> zooms, <b>right-drag</b> pans. Tick <i>Show matching pixels</i> to see what the range "
-    "catches in the whole image.")
+    "catches in the whole image, and <i>Show markers</i> to shade what flake detection removes as "
+    "markers (with the Flake detection tab's current values).")
+
+def marker_masks_rgb(array_rgb: np.ndarray, config):
+    """(marker pixels, dilation ring) of an RGB image, as
+    flake_detection.detector.marker_masks; None when marker removal is off."""
+    import cv2
+    from flake_detection.detector import marker_masks
+    return marker_masks(cv2.cvtColor(array_rgb, cv2.COLOR_RGB2BGR), config)
 
 
 class PickFromImageDialog(QDialog):
@@ -414,6 +424,12 @@ class PickFromImageDialog(QDialog):
         self.show_mask.toggled.connect(self._update_overlay)
         self.show_mask.setEnabled(cls is not None)
         bar.addWidget(self.show_mask)
+        self.show_markers = QCheckBox('Show markers')
+        self.show_markers.setToolTip('Shade (alpha 0.5) every pixel flake detection removes as a marker: '
+                                     'marker colour + bright crosshair arms, dilated. Uses the Flake '
+                                     'detection tab\'s current values.')
+        self.show_markers.toggled.connect(self._update_marker_overlay)
+        bar.addWidget(self.show_markers)
         bar.addStretch(1)
         v.addLayout(bar)
         v.addWidget(self.view, 1)
@@ -482,6 +498,7 @@ class PickFromImageDialog(QDialog):
         self.view.item.setPixmap(QPixmap.fromImage(img))
         self.view.scene().setSceneRect(QRectF(0, 0, img.width(), img.height()))
         self._clear()
+        self._update_marker_overlay()
         self.view.fit()
 
     def showEvent(self, e) -> None:
@@ -563,6 +580,26 @@ class PickFromImageDialog(QDialog):
         self.view.overlay.setPixmap(QPixmap.fromImage(q))
 
 
+    def _update_marker_overlay(self) -> None:
+        self.view.marker_overlay.setPixmap(QPixmap())
+        if not self.show_markers.isChecked():
+            return
+        config = RangeEditor.detection_config()
+        if config is None or not config.marker_removal_enabled:
+            self.info.setText('No marker pixels to show: marker removal is off, or the Flake detection '
+                              'values are not valid.')
+            return
+        from flake_detection.detector import MARKER_RING_ALPHA, MARKER_SHADE_ALPHA, MARKER_SHADE_BGR
+        core, ring = marker_masks_rgb(self.array, config)
+        h, w = core.shape
+        rgba = np.zeros((h, w, 4), np.uint8)
+        b, g, r = MARKER_SHADE_BGR   # same shading as the review window (shade_markers)
+        rgba[ring > 0] = (r, g, b, round(255 * MARKER_RING_ALPHA))
+        rgba[core > 0] = (r, g, b, round(255 * MARKER_SHADE_ALPHA))
+        q = QImage(rgba.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+        self.view.marker_overlay.setPixmap(QPixmap.fromImage(q))
+
+
 def range_colors(kind: str, v: dict) -> tuple[QColor, QColor]:
     """The colours at a range's min and max corners."""
     out = []
@@ -580,6 +617,19 @@ class RangeEditor(Editor):
     an eyedropper. Values are in the config's own scale (HSV 0-360 / 0-100)."""
 
     sample_image: Path | None = None  # last image used by any eyedropper
+    detection_config_source = None    # () -> DetectionConfig: the Flake detection form's values, for the
+                                      # picker's "Show markers" (set by DetectTestTab)
+
+    @staticmethod
+    def detection_config():
+        """The current DetectionConfig for the marker overlay, or None."""
+        src = RangeEditor.detection_config_source
+        if src is None:
+            return None
+        try:
+            return src()
+        except Exception:  # noqa: BLE001 -- an invalid form value just means no overlay
+            return None
 
     def __init__(self, spec: FieldSpec):
         super().__init__()
