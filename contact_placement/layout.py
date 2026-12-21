@@ -78,16 +78,37 @@ def _load_candidates(grid_preperation_output_dir: Path, min_flake_score: float) 
     return candidates
 
 
-def placement_shapes(mode: str, result) -> dict[str, list[BaseGeometry]]:
+def placement_shapes(mode: str, result, config: ContactPlacementConfig | None = None) -> dict[str, list[BaseGeometry]]:
     """A placement's shapes by layer role -- 'cut' (L041), 'internal' (L042),
-    'external' (L040) -- for every device type: the CIF writer, the review
-    window and the GUI preview all draw from this."""
+    'external' (L040) -- for every device type: the review window and the
+    GUI preview draw from this (the CIF writer uses placement_layers). A JJ
+    layer's polygons go to the role with that layer number (in `config`,
+    default ContactPlacementConfig()), or 'external' if none has it."""
     if mode == 'jj':
-        return {'cut': [], 'internal': [], 'external': list(result.metal)}
+        config = config or ContactPlacementConfig()
+        role_of = {config.layer_external: 'external', config.layer_internal: 'internal', config.layer_cut: 'cut'}
+        out: dict[str, list[BaseGeometry]] = {'cut': [], 'internal': [], 'external': []}
+        for layer, geoms in result.layers.items():
+            out[role_of.get(layer, 'external')] += list(geoms)
+        return out
     external = [g for p in result.external for g in (p.pad, p.arm)]
     if mode == 'ring':
         external += list(result.arrows)
     return {'cut': [result.cut_mask], 'internal': list(result.internal_contacts), 'external': external}
+
+
+def placement_layers(mode: str, result, config: ContactPlacementConfig) -> dict[int, list[BaseGeometry]]:
+    """A placement's shapes by CIF layer number, as written: Hall / Ring by
+    role (config.layer_cut / layer_internal / layer_external), a JJ device by
+    its parts' own layers (JJConfig.layer_current_voltage / layer_jj_contact /
+    layer_jj_pads, see jj.jj_layers)."""
+    if mode == 'jj':
+        return {layer: list(geoms) for layer, geoms in result.layers.items()}
+    out: dict[int, list[BaseGeometry]] = {}
+    for role, geoms in placement_shapes(mode, result).items():
+        layer = {'cut': config.layer_cut, 'internal': config.layer_internal, 'external': config.layer_external}[role]
+        out.setdefault(layer, []).extend(geoms)
+    return out
 
 
 def placement_pads(mode: str, result) -> list[BaseGeometry]:

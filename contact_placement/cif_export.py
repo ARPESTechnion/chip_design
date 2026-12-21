@@ -104,6 +104,9 @@ def chip_bounds_from_cif(path: str | Path) -> ChipBounds | None:
     return min(xs), min(ys), max(xs), max(ys)
 
 
+_OTHER_LAYER_COLOR = (255, 200, 0)   # a JJ part set to a layer none of the 3 fixed ones use
+
+
 def _drop_close_duplicate(coords: list[Point]) -> list[Point]:
     return coords[:-1] if coords and coords[0] == coords[-1] else coords
 
@@ -164,25 +167,25 @@ def _polygon_vertex_lists(geom: BaseGeometry) -> list[list[Point]]:
 
 def write_placement_cif(results: list[PlacementResult], config: ContactPlacementConfig, path: str | Path) -> None:
     """One standalone CIF covering every successfully placed flake in
-    `results` (mode=None entries -- dropped flakes -- are skipped), on the
-    3 fixed layers from config.layer_cut/layer_internal/layer_external."""
-    from .layout import placement_shapes   # deferred: layout imports this module
+    `results` (mode=None entries -- dropped flakes -- are skipped): Hall /
+    Ring on config.layer_cut/layer_internal/layer_external, a JJ device's 3
+    parts on their own layers (config.jj.layer_*, see layout.placement_layers)."""
+    from .layout import placement_layers   # deferred: layout imports this module
     layers: dict[int, list[list[Point]]] = {
         config.layer_cut: [], config.layer_internal: [], config.layer_external: [],
     }
     for r in results:
         if r.mode is None:
             continue
-        shapes = placement_shapes(r.mode, r.result)   # JJ: everything on the external layer
-        for role, layer in (('cut', config.layer_cut), ('internal', config.layer_internal),
-                            ('external', config.layer_external)):
-            for geom in shapes[role]:
-                layers[layer] += _polygon_vertex_lists(geom)
+        for layer, geoms in placement_layers(r.mode, r.result, config).items():
+            for geom in geoms:
+                layers.setdefault(layer, []).extend(_polygon_vertex_lists(geom))
 
-    layer_colors = {
+    layer_colors = {layer: _OTHER_LAYER_COLOR for layer in layers}
+    layer_colors.update({
         config.layer_cut: (0, 0, 255),
         config.layer_internal: (249, 28, 14),
         config.layer_external: (34, 211, 22),
-    }
+    })
     text = _write_cif_text(layers, layer_colors, structure_name='Contacts', class_label='Contact')
     Path(path).write_text(text)

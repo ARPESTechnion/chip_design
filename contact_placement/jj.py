@@ -125,13 +125,42 @@ class JJResult:
     shift_um: Point = (0.0, 0.0)                # pad block's offset from the inner rectangle's centre (drawn frame)
     device_spacing: float = 0.0                 # JJConfig.min_device_spacing, kept clear around device_area
     notes: list[str] = field(default_factory=list)
+    layers: dict[int, list[Polygon]] = field(default_factory=dict)  # CIF layer -> polygons as written (jj_layers)
 
     @property
     def metal(self) -> list[Polygon]:
-        """The device's metal as written (all on layer_external): one polygon
-        per net -- each net's pieces (contact, traces, pad) merged, which the
-        fabrication prefers to touching pieces. `shapes` keeps the pieces."""
-        return [g for shapes in self.shapes.values() for g in merge_net(shapes)]
+        """The device's metal as written: every polygon on every layer."""
+        return [g for polys in self.layers.values() for g in polys]
+
+
+def jj_layers(pieces: dict[str, list[Polygon]], traces: dict[str, list[Polygon]],
+              pads: dict[str, list[Polygon]], cfg: JJConfig,
+              into_pad: dict[str, list[Polygon]] | None = None) -> dict[int, list[Polygon]]:
+    """The polygons written on each layer. The device's 3 parts: current +
+    voltage (contacts, voltage trace, connector, traces, pads) on
+    layer_current_voltage; the JJ contact (JJ lead to the T-junction and the
+    traces to the JJ pads) on layer_jj_contact; the JJ pads on layer_jj_pads.
+    A net's pieces on the same layer are merged into one polygon (they
+    touch; the fabrication prefers it); on different layers they stay
+    separate polygons, and the traces run trace_pad_overlap into their pads
+    (`into_pad`: each trace's continuation inside its pad) so the layers
+    overlap."""
+    groups: dict[tuple[str, int], list[Polygon]] = {}
+
+    def put(net: str, layer: int, polys: list[Polygon]) -> None:
+        groups.setdefault((net, layer), []).extend(polys)
+
+    for net in ('current', 'voltage'):
+        put(net, cfg.layer_current_voltage, pieces[net] + traces[net] + pads[net])
+    jj_traces = list(traces['jj'])
+    if cfg.layer_jj_contact != cfg.layer_jj_pads and into_pad:
+        jj_traces += into_pad.get('jj', [])
+    put('jj', cfg.layer_jj_contact, pieces['jj'] + jj_traces)
+    put('jj', cfg.layer_jj_pads, pads['jj'])
+    out: dict[int, list[Polygon]] = {}
+    for (_net, layer), polys in groups.items():
+        out.setdefault(layer, []).extend(merge_net(polys))
+    return out
 
 
 def merge_net(parts: list[Polygon]) -> list[Polygon]:
@@ -314,12 +343,12 @@ def _angle_ok(a: Point, b: Point, back: Point, base: tuple[Point, Point], min_de
 
 
 def _trace(a: Point, b: Point, back: Point, sx: int, sy: int, cfg: JJConfig, shift: Point,
-           own: BaseGeometry, others: BaseGeometry) -> tuple[Polygon | None, str]:
+           own: BaseGeometry, others: BaseGeometry) -> tuple[Polygon | None, str, tuple[Point, Point] | None]:
     """The shortest trace from a part's end (a, b) to a base on pad (sx, sy)
     that keeps min_trace_angle_deg, lies on none of its own net's shapes
     (`own`, touching only) and keeps min_net_gap from the other nets
-    (`others`). (None, why) if there is none."""
-    best, best_len, why = None, math.inf, 'no base position on the pad works'
+    (`others`); with the base it ends on. (None, why, None) if there is none."""
+    best, best_len, why, best_base = None, math.inf, 'no base position on the pad works', None
     start_zone = LineString([a, b]).buffer(math.dist(a, b) + 0.5)
     for p, q in _bases(sx, sy, cfg, shift):
         if not _angle_ok(a, b, back, (p, q), cfg.min_trace_angle_deg):
@@ -343,8 +372,20 @@ def _trace(a: Point, b: Point, back: Point, sx: int, sy: int, cfg: JJConfig, shi
             if not others.is_empty and clipped.distance(others) < cfg.min_net_gap - 1e-9:
                 why = f'comes closer than min_net_gap ({cfg.min_net_gap:g}) to another net'
                 continue
-            best, best_len = clipped, poly.length
-    return best, ('' if best is not None else why)
+            best, best_len, best_base = clipped, poly.length, (p, q)
+    return best, ('' if best is not None else why), best_base
+
+
+def _into_pad(base: tuple[Point, Point], sx: int, sy: int, pad: Polygon, depth: float) -> Polygon | None:
+    """The trace's continuation `depth` um into its pad: the base swept
+    straight into the pad, perpendicular to the pad edge it lies on
+    (JJConfig.trace_pad_overlap). None for depth <= 0."""
+    if depth <= 0:
+        return None
+    (px, py), (qx, qy) = base
+    nx, ny = (sx, 0) if abs(px - qx) < 1e-9 else (0, sy)        # vertical edge: into the pad along x
+    ext = Polygon([(px, py), (qx, qy), (qx + nx * depth, qy + ny * depth), (px + nx * depth, py + ny * depth)])
+    return _polygons_of(ext.intersection(pad))
 
 
 @dataclass
@@ -470,14 +511,18 @@ def jj_layout(core: JJCore, k: int, config: JJConfig, occupied: BaseGeometry,
                 note(f'JJ: the {a} and {b} metal come {gap:.2f} um apart, closer than min_net_gap ({cfg.min_net_gap:g})')
                 return None
     traces: dict[str, list[Polygon]] = {name: [] for name in nets}
+    into_pad: dict[str, list[Polygon]] = {name: [] for name in nets}   # used only if trace and pad layers differ
     for net, sx, sy, a, b, back in core.ends:
         own = unary_union(nets[net] + traces[net])
         others = unary_union([g for name in nets if name != net for g in nets[name] + traces[name]])
-        tr, why = _trace(a, b, back, sx, sy, cfg, shift, own, others)
+        tr, why, base = _trace(a, b, back, sx, sy, cfg, shift, own, others)
         if tr is None:
             note(f'JJ: no trace from the {net} part to its pad: {why}')
             return None
         traces[net].append(tr)
+        ext = _into_pad(base, sx, sy, pads[(sx, sy)], cfg.trace_pad_overlap)
+        if ext is not None:
+            into_pad[net].append(ext)
     for net in nets:
         nets[net] += traces[net]
     half = cfg.device_area / 2
@@ -488,6 +533,10 @@ def jj_layout(core: JJCore, k: int, config: JJConfig, occupied: BaseGeometry,
 
     to_chip = core.to_chip
     shapes = {name: [to_chip(p) for p in v] for name, v in nets.items()}
+    pieces = {net: list(core.nets[net]) + list(core.links.get(net, [])) for net in core.nets}
+    net_pads = {net: [pads[(sx, sy)] for n, sx, sy, *_ in core.ends if n == net] for net in core.nets}
+    layers = {layer: [to_chip(p) for p in v]
+              for layer, v in jj_layers(pieces, traces, net_pads, cfg, into_pad).items()}
     device_area = to_chip(area_frame)
     if not within_bounds(device_area, chip_bounds):
         note('JJ: the device area is too close to the chip edge (chip_border_margin_um)')
@@ -504,7 +553,7 @@ def jj_layout(core: JJCore, k: int, config: JJConfig, occupied: BaseGeometry,
     return JJResult(design=core.design, angle_deg=core.angle_deg, direction=core.direction, shapes=shapes,
                     device_area=device_area, inner_rect=core.inner_chip, outer_rect=core.outer_chip,
                     jj=to_chip(core.jj), pads=pad_chip, device_spacing=cfg.min_device_spacing, growth=core.growth,
-                    layout=k, shift_um=shift)
+                    layout=k, shift_um=shift, layers=layers)
 
 
 def place_jj(

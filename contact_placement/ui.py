@@ -161,7 +161,7 @@ class ContactPlacementUI:
             return
         all_geoms: list[BaseGeometry] = []
         for r in placed:
-            all_geoms += [g for shapes in placement_shapes(r.mode, r.result).values() for g in shapes]
+            all_geoms += [g for shapes in placement_shapes(r.mode, r.result, self.config).values() for g in shapes]
 
         xs: list[float] = []
         ys: list[float] = []
@@ -199,7 +199,7 @@ class ContactPlacementUI:
                     self.canvas.create_polygon(hole_pts, fill=self.canvas['bg'], outline='black')
 
         for r in placed:
-            for role, shapes in placement_shapes(r.mode, r.result).items():
+            for role, shapes in placement_shapes(r.mode, r.result, self.config).items():
                 for g in shapes:
                     draw(g, _LAYER_COLORS[role])
 

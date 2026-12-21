@@ -130,7 +130,7 @@ def preview(cfg: ContactPlacementConfig, mode: str, verts: list[Point]) -> Previ
     out.layers['flake'] = [flake]
     out.focus = [flake]
     if res is not None:
-        out.layers.update(placement_shapes(mode, res))
+        out.layers.update(placement_shapes(mode, res, cfg))
     if res is not None and mode == 'jj':
         out.layers['guide'] = [res.inner_rect, res.outer_rect]
         # zoom to the contacts on the flake: current and voltage contacts, voltage trace, the JJ
@@ -140,7 +140,9 @@ def preview(cfg: ContactPlacementConfig, mode: str, verts: list[Point]) -> Previ
                             + (f"contacts grown ×{res.growth:.2f} (flake longer than drawn); " if res.growth > 1 else '')
                             + ("4 pads centred, " if res.layout == 0 else
                                f"4 pads shifted ({res.shift_um[0]:+.0f}, {res.shift_um[1]:+.0f}) µm, ")
-                            + f"device area {cfg.jj.device_area:g} µm square")
+                            + f"device area {cfg.jj.device_area:g} µm square; layers: current + voltage "
+                            f"L{cfg.jj.layer_current_voltage:03d}, JJ contact + traces L{cfg.jj.layer_jj_contact:03d}, "
+                            f"JJ pads L{cfg.jj.layer_jj_pads:03d}")
     elif res is not None:
         out.focus += [g for k in ('cut', 'internal') for g in out.layers[k]]
         far = max((p.radial_dist or 0.0) for p in res.external) if res.external else 0.0

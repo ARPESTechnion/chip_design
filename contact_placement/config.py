@@ -398,7 +398,10 @@ class JJConfig:
     rectangle is the smallest rectangle enclosing the flake (Ring's blocking
     rectangle). The JJ lead runs from the flake toward the T-junction in
     `direction`; the JJ SIDE of a contact is the side facing that way. All
-    lengths in um. Every shape goes on layer_external (L040); no cut mask.
+    lengths in um. The device is written in 3 parts, each on its own layer
+    (layer_current_voltage, layer_jj_contact, layer_jj_pads); touching
+    pieces of one net on the same layer are written as one polygon. No cut
+    mask.
 
     The contact values below (current and voltage contacts, voltage trace,
     their gaps and corner offsets) are for the flake size of the drawings; on
@@ -422,6 +425,28 @@ class JJConfig:
     the flake, the JJ does not. Positive rotation = counter-clockwise: the
     JJ is the highest part; for negative rotation the device is mirrored so
     the current contact is the highest."""
+
+    # ---- layers (one per part of the device) ----
+    layer_current_voltage: int = 40
+    """CIF layer of the current and voltage parts: their contacts, voltage
+    trace, connector, the traces to their pads, and their 2 pads (L040).
+    Each net is written as one polygon (all on one layer)."""
+
+    layer_jj_contact: int = 41
+    """CIF layer of the JJ contact: the JJ and its lead up to the
+    T-junction (taper, narrow neck, wide neck, funnel, T bar) and the 2
+    traces from the T-junction to the JJ pads -- no pads (L041)."""
+
+    layer_jj_pads: int = 40
+    """CIF layer of the 2 JJ pads (L040). On a different layer from
+    layer_jj_contact each pad is its own polygon; on the same layer the pads,
+    traces and JJ lead are written as one polygon."""
+
+    trace_pad_overlap: float = 15.0
+    """When a trace and its pad are on different layers (layer_jj_contact
+    != layer_jj_pads), the trace runs this far (um) into the pad, its full
+    base width, so the two layers overlap. 0 = the trace only touches the
+    pad. Same layer: no effect (trace and pad are one polygon)."""
 
     # ---- pads and traces ----
     pad_size: float = 200.0

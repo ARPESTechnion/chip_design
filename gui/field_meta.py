@@ -119,6 +119,7 @@ FIELD_META: dict[str, dict] = {
     'grid.max_vertex_n': {'advanced': True},
     'grid.flake_layer_palette': {'advanced': True, 'widget': 'json'},
     'grid.palette_quantize_step': {'advanced': True},
+    'grid.place_images_without_flakes': {'advanced': False},
     'grid.template_cif_path': {'advanced': False, 'path': 'file'},
     # ---- contacts ----------------------------------------------------
     'contacts.layer_cut': {'advanced': True},
@@ -152,6 +153,10 @@ FIELD_META: dict[str, dict] = {
     'contacts.hall.voltage_arm_start_width': {'advanced': False},
     'contacts.jj.direction': {'advanced': False, 'choices': ['left_to_right', 'down_to_up', 'right_to_left', 'up_to_down']},
     'contacts.jj.design': {'advanced': False, 'choices': ['auto', '1', '2']},
+    'contacts.jj.layer_current_voltage': {'advanced': False},
+    'contacts.jj.layer_jj_contact': {'advanced': False},
+    'contacts.jj.layer_jj_pads': {'advanced': False},
+    'contacts.jj.trace_pad_overlap': {'advanced': False, 'unit': 'µm'},
     'contacts.jj.jj_end_at': {'advanced': False, 'choices': ['flake_edge', 'outer_rectangle']},
     'contacts.jj.pad_size': {'advanced': False},
     'contacts.jj.pad_spacing': {'advanced': False},

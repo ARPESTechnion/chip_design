@@ -98,14 +98,15 @@ class TestPreviewInConfigTab(unittest.TestCase):
 
 
 class TestJJPreview(unittest.TestCase):
-    def test_service_draws_jj_on_l040_with_guides(self):
+    def test_service_draws_jj_layers_with_guides(self):
         cfg = ContactPlacementConfig()
         p = preview(cfg, 'jj', rectangle_flake(14, 6, 90))
         self.assertTrue(p.ok, p.reasons)
-        self.assertEqual(p.layers['cut'], [])
+        self.assertEqual(len(p.layers['cut']), 1)                   # L041: JJ contact + traces, one polygon
         self.assertEqual(p.layers['internal'], [])
         self.assertEqual(len(p.layers['guide']), 2)                 # inner + outer rectangle
-        self.assertEqual(len(p.layers['external']), 3)                # one merged polygon per net
+        self.assertEqual(len(p.layers['external']), 4)                # L040: current, voltage, 2 JJ pads
+        self.assertIn('JJ contact + traces L041', p.notes[0])
         self.assertIn('Design 1', p.notes[0])
         self.assertTrue(any('num_jjs_to_try = 0' in n for n in p.notes))
         # the Device zoom fits the contacts on the flake, not the 600 um pads
