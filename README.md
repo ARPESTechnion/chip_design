@@ -12,6 +12,16 @@ arXiv:2611.29509 (2026) — https://arxiv.org/abs/2611.29509
 the pipeline):
 https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=drive_link
 
+**Versions**: this `main` branch is release
+[v1.0](https://github.com/ARPESTechnion/chip_design/releases/tag/v1.0), the
+code used in the paper. Newer development (a graphical interface, Josephson
+junction devices and other additions) is on the
+[`dev`](https://github.com/ARPESTechnion/chip_design/tree/dev) branch and is
+not part of the paper's version.
+
+**License**: MIT (see [LICENSE](LICENSE)). To cite this code, see
+[CITATION.cff](CITATION.cff) or GitHub's "Cite this repository" button.
+
 ## What it produces
 
 From optical images of a chip, the pipeline finds usable flakes, fits a device
