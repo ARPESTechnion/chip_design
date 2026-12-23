@@ -18,8 +18,15 @@ in the paper is release
 [v1.0](https://github.com/ARPESTechnion/chip_design/releases/tag/v1.0) on
 `main`.
 
-**License**: MIT (see [LICENSE](LICENSE)). To cite this code, see
-[CITATION.cff](CITATION.cff).
+**License**: MIT (see [LICENSE](LICENSE)).
+
+**Citation**: if you use this code in published work, please cite the
+paper (GitHub's "Cite this repository" button gives this in BibTeX and APA,
+from [CITATION.cff](CITATION.cff)):
+
+> O. Berman and I. Mangel, *FlakeForge: automated lithography-ready device
+> layout from optical images of exfoliated van der Waals flakes*,
+> arXiv:2611.29509 (2026).
 
 ## Contents
 
