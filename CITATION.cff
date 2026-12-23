@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the paper below."
+title: "FlakeForge: automated device layout for exfoliated flakes"
+version: v1.0
+date-released: 2026-12-23
+license: MIT
+repository-code: "https://github.com/ARPESTechnion/chip_design"
+authors:
+  - family-names: Berman
+    given-names: Or
+    affiliation: "Department of Physics, Technion - Israel Institute of Technology"
+  - family-names: Mangel
+    given-names: Ilay
+    affiliation: "Department of Physics, Technion - Israel Institute of Technology"
+preferred-citation:
+  type: article
+  title: "FlakeForge: automated lithography-ready device layout from optical images of exfoliated van der Waals flakes"
+  authors:
+    - family-names: Berman
+      given-names: Or
+    - family-names: Mangel
+      given-names: Ilay
+  year: 2026
+  journal: "arXiv preprint"
+  doi: "10.48550/arXiv.2611.29509"
+  url: "https://arxiv.org/abs/2611.29509"
