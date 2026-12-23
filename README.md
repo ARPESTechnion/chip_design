@@ -14,13 +14,18 @@ https://drive.google.com/drive/folders/1PFAKjvdyGy75H3g4cxbodw90LaiyOWCD?usp=dri
 
 **Versions**: this `main` branch is release
 [v1.0](https://github.com/ARPESTechnion/chip_design/releases/tag/v1.0), the
-code used in the paper. Newer development (a graphical interface, Josephson
-junction devices and other additions) is on the
-[`dev`](https://github.com/ARPESTechnion/chip_design/tree/dev) branch and is
-not part of the paper's version.
+code used in the paper. Ongoing development happens on the
+[`dev`](https://github.com/ARPESTechnion/chip_design/tree/dev) branch.
 
-**License**: MIT (see [LICENSE](LICENSE)). To cite this code, see
-[CITATION.cff](CITATION.cff) or GitHub's "Cite this repository" button.
+**License**: MIT (see [LICENSE](LICENSE)).
+
+**Citation**: if you use this code in published work, please cite the
+paper (GitHub's "Cite this repository" button gives this in BibTeX and APA,
+from [CITATION.cff](CITATION.cff)):
+
+> O. Berman and I. Mangel, *FlakeForge: automated lithography-ready device
+> layout from optical images of exfoliated van der Waals flakes*,
+> arXiv:2611.29509 (2026).
 
 ## What it produces
 
