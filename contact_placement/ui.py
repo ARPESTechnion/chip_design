@@ -15,7 +15,8 @@ taper widths, spacing minimums, ...).
 
 Preview runs a full placement pass (layout.place_all) and renders every
 successfully placed flake on a canvas, color-coded by CIF layer (blue =
-L041 cut, red = L042 internal, green = L040 external), before Export
+L041 cut, red = L042 internal, green = L040 external; a JJ's other layers
+each in their own colour, see cif_export.layer_colors), before Export
 commits anything to disk -- matches the spec's own "inspect... then choose"
 sequencing. Export writes a standalone CIF (cif_export.write_placement_cif)
 and splices it into the SAME working master template grid_preperation.run()
@@ -34,11 +35,10 @@ from tkinter import filedialog, messagebox, ttk
 
 from shapely.geometry.base import BaseGeometry
 
-from .cif_export import find_working_template, place_in_cif, write_placement_cif
+from .cif_export import find_working_template, layer_colors, place_in_cif, write_placement_cif
 from .config import ContactPlacementConfig
-from .layout import PlacementResult, place_all, placement_shapes
+from .layout import PlacementResult, place_all, placement_layers
 
-_LAYER_COLORS = {'cut': '#3050ff', 'internal': '#ff3020', 'external': '#20c030'}
 
 
 class ContactPlacementUI:
@@ -161,7 +161,7 @@ class ContactPlacementUI:
             return
         all_geoms: list[BaseGeometry] = []
         for r in placed:
-            all_geoms += [g for shapes in placement_shapes(r.mode, r.result, self.config).values() for g in shapes]
+            all_geoms += [g for shapes in placement_layers(r.mode, r.result, self.config).values() for g in shapes]
 
         xs: list[float] = []
         ys: list[float] = []
@@ -198,10 +198,11 @@ class ContactPlacementUI:
                     hole_pts = [coord for xy in interior.coords for coord in to_px(xy)]
                     self.canvas.create_polygon(hole_pts, fill=self.canvas['bg'], outline='black')
 
+        colors = {layer: '#{:02x}{:02x}{:02x}'.format(*rgb) for layer, rgb in layer_colors(self.config).items()}
         for r in placed:
-            for role, shapes in placement_shapes(r.mode, r.result, self.config).items():
+            for layer, shapes in placement_layers(r.mode, r.result, self.config).items():
                 for g in shapes:
-                    draw(g, _LAYER_COLORS[role])
+                    draw(g, colors[layer])
 
     def export(self) -> None:
         if self.config is None or not self.results:

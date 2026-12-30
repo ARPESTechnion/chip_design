@@ -48,7 +48,7 @@ class MainWindow(QMainWindow):
         self.configs = StageConfigs(self)
         pages = self.configs.pages
         self.detect_tab = DetectTestTab(form=self.configs.forms['detection'])
-        pages['detection'].set_tool(self.detect_tab, (640, 860))
+        pages['detection'].set_tool(self.detect_tab, (700, 800))
         self.chip_tab = ChipGridTab()
         self.chip_tab.set_compact(True)    # small beside the form; ⤢ Enlarge opens it in its own window
         pages['grid'].set_tool(self.chip_tab, (900, 500))

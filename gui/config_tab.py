@@ -2,6 +2,11 @@
 Stage config forms: one generated form per stage config of the profile, each
 shown in its stage's tab (StagePage) beside that stage's tool.
 
+The settings are in drop-down menus (gui/form_menus.py): click a menu (e.g.
+Hall bars) for its categories, a category (e.g. Pads) for its settings, and
+again to close; "Open all" on a menu's right opens all its categories. A • on a closed one means it holds an unsaved change; the
+filter opens whatever matches and closes it again when cleared.
+
 Values highlighted in yellow differ from the dataclass default (with a
 "↺ default" button right after the field); a • marks an unsaved change. Save patches only the changed
 values into the JSON file (config_io.merge_save), so comments and layout stay.
@@ -16,7 +21,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox,
+    QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox,
     QPushButton, QScrollArea, QSplitter, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -27,6 +32,7 @@ from .services.config_schema import (
 )
 from .services.profiles import CONFIG_DIR, REPO, Profile, list_profiles, load_profile
 from .device_preview import DevicePreview
+from .form_menus import menus_for
 from .widgets import JsonEditor, TextEditor, make_editor
 
 TAB_NAMES = {'detection': 'Flake detection', 'grid': 'Grid preparation', 'contacts': 'Contact placement'}
@@ -64,8 +70,97 @@ MODE_RANGES = {
 
 
 class _Row:
-    def __init__(self, spec: FieldSpec, label: QLabel, editor, reset: QToolButton, container: QWidget):
+    def __init__(self, spec: FieldSpec, label: QLabel, editor, reset: QToolButton, container: QWidget,
+                 form: QFormLayout):
         self.spec, self.label, self.editor, self.reset, self.container = spec, label, editor, reset, container
+        self.form = form           # the layout holding this row
+
+
+class Section(QWidget):
+    """A drop-down: a header that opens / closes the body under it on click.
+    With sub-sections (add_sub), a button on the header's right opens / closes them all."""
+
+    changed = Signal()             # opened, closed or marked
+
+    def __init__(self, title: str, level: int):
+        super().__init__()
+        self.title = title
+        self.keys: list[str] = []      # every field inside, sub-sections included
+        self._open = False             # as the user left it
+        self._forced = False           # opened by the filter, not by the user
+        self._unsaved = False
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
+        self.header = QPushButton()
+        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
+        look = ('font-weight: bold; padding: 7px 8px; background: palette(button); '
+                'border: 1px solid palette(mid); border-radius: 4px' if level == 0 else
+                'padding: 5px 8px; background: transparent; border: none; '
+                'border-bottom: 1px solid palette(mid)')
+        self.header.setStyleSheet(f'QPushButton {{ text-align: left; {look} }}'
+                                  'QPushButton:hover, QPushButton:focus { color: #1565c0 }')
+        self.header.clicked.connect(self.toggle)
+        self.subs: list[Section] = []
+        self.all_btn = QPushButton()
+        self.all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.all_btn.setStyleSheet('QPushButton { color: #1565c0; background: transparent; border: none; '
+                                   'padding: 7px 8px } QPushButton:hover, QPushButton:focus '
+                                   '{ text-decoration: underline }')
+        self.all_btn.clicked.connect(self.toggle_all)
+        self.all_btn.hide()
+        self.bar = QWidget()
+        top = QHBoxLayout(self.bar)
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(2)
+        top.addWidget(self.header, 1)
+        top.addWidget(self.all_btn)
+        v.addWidget(self.bar, 0, Qt.AlignmentFlag.AlignLeft)
+        self.body = QWidget()
+        v.addWidget(self.body)
+        self._update()
+
+    def is_open(self) -> bool:
+        return self._open or self._forced
+
+    def toggle(self) -> None:
+        self._open, self._forced = not self.is_open(), False
+        self._update()
+
+    def add_sub(self, sub: Section) -> None:
+        self.subs.append(sub)
+        sub.changed.connect(self.refresh_all_btn)
+        self.all_btn.show()
+        self.refresh_all_btn()
+
+    def all_open(self) -> bool:
+        """This section and every sub-section shown in it (advanced ones may be hidden) are open."""
+        return self.is_open() and all(s.is_open() for s in self.subs if not s.isHidden())
+
+    def toggle_all(self) -> None:
+        """Open this section with everything in it, or, if it all is open, close it all."""
+        on = not self.all_open()
+        for sec in [self, *self.subs]:
+            sec._open, sec._forced = on, False
+            sec._update()
+
+    def refresh_all_btn(self) -> None:
+        self.all_btn.setText('Close all' if self.all_open() else 'Open all')
+
+    def force_open(self, on: bool) -> None:
+        self._forced = on
+        self._update()
+
+    def set_unsaved(self, on: bool) -> None:
+        self._unsaved = on
+        self._update()
+
+    def _update(self) -> None:
+        self.body.setVisible(self.is_open())
+        text = f"{'▾' if self.is_open() else '▸'}  {self.title}{'  •' if self._unsaved else ''}"
+        self.header.setText(text.replace('&', '&&'))
+        self.refresh_all_btn()
+        self.changed.emit()
 
 
 class StageForm(QWidget):
@@ -93,22 +188,38 @@ class StageForm(QWidget):
         self.file_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         v.addWidget(self.file_label)
 
-        scroll = QScrollArea()
+        scroll = self.scroll_area = QScrollArea()
         scroll.setWidgetResizable(True)
         body = QWidget()
         self.body_layout = QVBoxLayout(body)
-        self.groups: dict[str, QGroupBox] = {}
-        for spec in self.specs:
-            box = self.groups.get(spec.section)
-            if box is None:
-                box = QGroupBox(spec.section)
-                box.setLayout(QFormLayout())
-                box.layout().setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-                self.groups[spec.section] = box
-                self.body_layout.addWidget(box)
-            self._add_row(box.layout(), spec)
+        self.body_layout.setSpacing(4)
+        self.menus: dict[str, Section] = {}                    # menu title -> section
+        self.categories: dict[tuple[str, str], Section] = {}   # (menu, category) -> section
+        by_key = {spec.key: spec for spec in self.specs}
+        for menu, cats in menus_for(stage, list(by_key)):
+            top = self.menus[menu] = Section(menu, 0)
+            inside = QVBoxLayout(top.body)
+            inside.setContentsMargins(10, 2, 0, 8)
+            inside.setSpacing(2)
+            for cat, keys in cats:
+                form = QFormLayout()
+                form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+                if cat is None:                                # one group only: no second click
+                    inside.addLayout(form)
+                else:
+                    sub = self.categories[menu, cat] = Section(cat, 1)
+                    sub.keys = list(keys)
+                    form.setContentsMargins(8, 4, 0, 8)
+                    sub.body.setLayout(form)
+                    inside.addWidget(sub)
+                    top.add_sub(sub)
+                top.keys += keys
+                for key in keys:
+                    self._add_row(form, by_key[key])
+            self.body_layout.addWidget(top)
         self.body_layout.addStretch(1)
         scroll.setWidget(body)
+        scroll.viewport().installEventFilter(self)
         v.addWidget(scroll, 1)
 
     def _add_row(self, form: QFormLayout, spec: FieldSpec) -> None:
@@ -139,13 +250,23 @@ class StageForm(QWidget):
             h.addWidget(note)
             reset.setEnabled(False)
         form.addRow(label, container)
-        self.rows[spec.key] = _Row(spec, label, ed, reset, container)
+        self.rows[spec.key] = _Row(spec, label, ed, reset, container, form)
         ed.changed.connect(lambda s=spec: self._on_edit(s))
         for w in (label, ed):
             w.installEventFilter(self)
 
     def eventFilter(self, obj, event) -> bool:
         from PySide6.QtCore import QEvent
+        if obj is self.scroll_area.viewport():
+            if event.type() == QEvent.Type.Resize:
+                # headers keep the visible width, so a wide field can't push "Open all" out of view
+                m = self.body_layout.contentsMargins()
+                for menu in self.menus.values():
+                    width = max(120, event.size().width() - m.left() - m.right())
+                    menu.bar.setFixedWidth(width)
+                    for sub in menu.subs:
+                        sub.bar.setFixedWidth(width - menu.body.layout().contentsMargins().left())
+            return False
         if event.type() in (QEvent.Type.Enter, QEvent.Type.FocusIn):
             for row in self.rows.values():
                 if obj is row.label or obj is row.editor:
@@ -213,11 +334,21 @@ class StageForm(QWidget):
                 out.append(f"{k}: {p}")
         return out
 
+    def _sections(self) -> list[Section]:
+        return [*self.menus.values(), *self.categories.values()]
+
+    def _mark_sections(self) -> set[str]:
+        """Put the • on every section holding an unsaved change; returns the changed keys."""
+        changed = set(self.changes()) if self.loaded is not None else set()
+        for sec in self._sections():
+            sec.set_unsaved(not changed.isdisjoint(sec.keys))
+        return changed
+
     def _on_edit(self, spec: FieldSpec) -> None:
         self._refresh(spec.key)
         if spec.key == 'search.strategy' or spec.key in MODE_RANGES:
             self._apply_dependencies()
-        dirty = bool(self.loaded is not None and self.changes())
+        dirty = bool(self._mark_sections())
         if dirty != self._dirty:
             self._dirty = dirty
             self.dirty_changed.emit(dirty)
@@ -239,7 +370,7 @@ class StageForm(QWidget):
         for k in self.rows:
             self._refresh(k)
         self._apply_dependencies()
-        self._dirty = bool(self.changes())
+        self._dirty = bool(self._mark_sections())
         self.dirty_changed.emit(self._dirty)
 
     def _apply_dependencies(self) -> None:
@@ -266,20 +397,23 @@ class StageForm(QWidget):
             self.apply_filter(*self._filter)
 
     def apply_filter(self, show_advanced: bool, text: str) -> None:
-        self._filter = (show_advanced, text)
         text = text.lower().strip()
-        for box_title, box in self.groups.items():
-            form: QFormLayout = box.layout()
-            visible_any = False
-            for k, row in self.rows.items():
-                if row.spec.section != box_title:
-                    continue
-                show = (show_advanced or not row.spec.meta.get('advanced', False)) and \
-                    (not text or text in k.lower() or text in row.spec.doc.lower()) and \
-                    k not in self._mode_hidden
-                form.setRowVisible(row.container, show)
-                visible_any |= show
-            box.setVisible(visible_any)
+        text_changed = text != self._filter[1]
+        self._filter = (show_advanced, text)
+        visible = set()
+        for k, row in self.rows.items():
+            show = (show_advanced or not row.spec.meta.get('advanced', False)) and \
+                (not text or text in k.lower() or text in row.spec.doc.lower()) and \
+                k not in self._mode_hidden
+            row.form.setRowVisible(row.container, show)
+            if show:
+                visible.add(k)
+        for sec in self._sections():
+            sec.setVisible(not visible.isdisjoint(sec.keys))
+            if text_changed:           # matches are shown opened; clearing the text restores what was open
+                sec.force_open(bool(text))
+        for sec in self.menus.values():
+            sec.refresh_all_btn()      # which categories are shown may have changed
 
     def save(self) -> int:
         changes = self.changes()
@@ -376,6 +510,9 @@ class StagePage(QWidget):
         lv.addLayout(buttons)
         self.status = QLabel()
         self.status.setWordWrap(True)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # fixed height: a message appearing must not resize the form above it
+        self.status.setFixedHeight(2 * self.status.fontMetrics().lineSpacing() + 4)
         lv.addWidget(self.status)
         self.split.addWidget(left)
         v.addWidget(self.split, 1)
@@ -480,7 +617,7 @@ class StageConfigs(QObject):
         self.forms: dict[str, StageForm] = {s: p.form for s, p in self.pages.items()}
         # the Hall / Ring the current contact values produce, beside the form
         self.device_preview = DevicePreview()
-        self.pages['contacts'].set_tool(self.device_preview, (560, 760))
+        self.pages['contacts'].set_tool(self.device_preview, (620, 740))
         form = self.forms['contacts']
         form.edited.connect(self._update_device_preview)
         form.dirty_changed.connect(self._update_device_preview)

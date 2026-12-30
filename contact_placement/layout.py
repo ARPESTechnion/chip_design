@@ -81,7 +81,7 @@ def _load_candidates(grid_preperation_output_dir: Path, min_flake_score: float) 
 def placement_shapes(mode: str, result, config: ContactPlacementConfig | None = None) -> dict[str, list[BaseGeometry]]:
     """A placement's shapes by layer role -- 'cut' (L041), 'internal' (L042),
     'external' (L040) -- for every device type: the review window and the
-    GUI preview draw from this (the CIF writer uses placement_layers). A JJ
+    GUI's Hall / Ring preview draw from this (the CIF writer uses placement_layers). A JJ
     layer's polygons go to the role with that layer number (in `config`,
     default ContactPlacementConfig()), or 'external' if none has it."""
     if mode == 'jj':
@@ -100,8 +100,7 @@ def placement_shapes(mode: str, result, config: ContactPlacementConfig | None = 
 def placement_layers(mode: str, result, config: ContactPlacementConfig) -> dict[int, list[BaseGeometry]]:
     """A placement's shapes by CIF layer number, as written: Hall / Ring by
     role (config.layer_cut / layer_internal / layer_external), a JJ device by
-    its parts' own layers (JJConfig.layer_current_voltage / layer_jj_contact /
-    layer_jj_pads, see jj.jj_layers)."""
+    its parts' own layers (the JJConfig.layer_* fields, see jj.jj_layers)."""
     if mode == 'jj':
         return {layer: list(geoms) for layer, geoms in result.layers.items()}
     out: dict[int, list[BaseGeometry]] = {}

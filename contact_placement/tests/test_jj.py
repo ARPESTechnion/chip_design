@@ -340,61 +340,108 @@ class TestBlockingRectangleRules(unittest.TestCase):
 
 
 class TestParts(unittest.TestCase):
-    """3 parts on their own layers; a net's pieces on one layer are one polygon."""
+    """6 parts on their own layers; a net's pieces on one layer are one polygon."""
+
+    FIELDS = ('layer_jj_contact', 'layer_current_contact', 'layer_voltage_contact', 'layer_current_voltage',
+              'layer_jj_traces', 'layer_jj_pads')
+    CASES = (('1', rect(10, 6, 90)), ('2', rect(12.5, 5)), ('auto', rect(14, 12, 37)), ('auto', rect(14, 6, -60)))
 
     def _check(self, res, into_pads: float = 0.0):
         for p in res.metal:
             self.assertEqual(p.geom_type, 'Polygon')
+            self.assertTrue(p.is_valid)
             self.assertEqual(len(p.interiors), 0)
         self.assertAlmostEqual(sum(p.area for p in res.metal),
                                sum(p.area for v in res.shapes.values() for p in v) + into_pads, places=6)
 
     def test_default_layers(self):
-        for design, verts in (('1', rect(10, 6, 90)), ('2', rect(12.5, 5)), ('auto', rect(14, 12, 37))):
+        for design, verts in self.CASES:
             cfg = JJConfig(design=design)
             res = place_jj(verts, cfg, EMPTY)
-            # the 2 L041 traces run trace_pad_overlap into the L040 JJ pads, their full base width
+            # the 2 JJ traces run trace_pad_overlap into the JJ pads, their full base width
             self._check(res, into_pads=2 * cfg.trace_pad_overlap * cfg.trace_base_width)
+            self.assertEqual({k: len(v) for k, v in res.layers.items()},
+                             {41: 1, 43: 1, 44: 1, 40: 4, 46: 1}, design)
+            # current contact alone; voltage contact + connector + voltage trace
+            self.assertAlmostEqual(res.layers[43][0].symmetric_difference(res.shapes['current'][0]).area, 0, places=6)
+            voltage = unary_union([res.shapes['voltage'][i] for i in (0, 1, 3)])
+            self.assertAlmostEqual(res.layers[44][0].symmetric_difference(voltage).area, 0, places=6)
+            # L040: 2 traces, each one polygon with its pad, and the 2 JJ pads on their own
             pads = {p.wkt for p in res.pads}
-            l041 = res.layers[41][0]
-            for pad in res.pads:
-                inside = l041.intersection(pad).area
-                self.assertIn(round(inside, 6), (0.0, round(cfg.trace_pad_overlap * cfg.trace_base_width, 6)))
-            self.assertEqual(sum(l041.intersection(p).area > 0 for p in res.pads), 2)
-            # L040: current net, voltage net (each one polygon with its pad), 2 JJ pads on their own
-            self.assertEqual(len(res.layers[40]), 4, design)
             self.assertEqual(sum(p.wkt in pads for p in res.layers[40]), 2)
-            # L041: JJ lead + T + both traces, one polygon
-            self.assertEqual(len(res.layers[41]), 1)
-            self.assertTrue(res.layers[41][0].contains(res.jj.representative_point()))
-            roles = placement_shapes('jj', res)
-            self.assertEqual(roles['cut'], res.layers[41])
-            self.assertEqual(len(roles['external']), 4)
+            # L046: funnel + T + both traces, into the 2 JJ pads
+            traces = res.layers[46][0]
+            self.assertEqual(sorted(round(traces.intersection(p).area, 6) for p in res.pads),
+                             [0, 0] + [round(cfg.trace_pad_overlap * cfg.trace_base_width, 6)] * 2)
 
-    def test_same_layer_unites(self):
-        res = place_jj(rect(10, 6, 90), JJConfig(layer_jj_contact=40), EMPTY)
-        self._check(res)                                   # same layer: no overlap into the pads
-        self.assertEqual(list(res.layers), [40])
-        self.assertEqual(len(res.layers[40]), 3)          # current, voltage, jj: one polygon each
+    def test_jj_contact_ends_at_the_wide_neck(self):
+        cfg = JJConfig()
+        res = place_jj(rect(10, 6, 90), cfg, EMPTY)
+        contact, traces = res.layers[41][0], res.layers[46][0]
+        self.assertTrue(contact.buffer(1e-6).contains(res.jj))
+        length = res.jj.bounds[2] - res.jj.bounds[0]
+        x0, y0, x1, y1 = contact.bounds
+        self.assertAlmostEqual(x1 - x0, length + cfg.narrow_neck_length + cfg.wide_neck_taper_length
+                               + cfg.wide_neck_length)
+        self.assertAlmostEqual(y1 - y0, cfg.wide_neck_width)           # no funnel in it
+        self.assertAlmostEqual(traces.bounds[0], x1)                   # the funnel starts where it ends
+        self.assertAlmostEqual(contact.intersection(traces).length, cfg.wide_neck_width)
+        self.assertLess(contact.intersection(traces).area, 1e-9)
+
+    def test_all_on_one_undeclared_layer(self):
+        for design, verts in self.CASES:
+            res = place_jj(verts, JJConfig(design=design, **dict.fromkeys(self.FIELDS, 45)), EMPTY)
+            self._check(res)                                   # same layer: no overlap into the pads
+            self.assertEqual(list(res.layers), [45])
+            self.assertEqual(len(res.layers[45]), 3)           # current, voltage, jj: one polygon each
 
     def test_no_overlap_when_zero(self):
         res = place_jj(rect(10, 6, 90), JJConfig(trace_pad_overlap=0), EMPTY)
         self._check(res)
-        self.assertFalse(any(res.layers[41][0].intersection(p).area > 1e-9 for p in res.pads))
+        self.assertFalse(any(res.layers[46][0].intersection(p).area > 1e-9 for p in res.pads))
 
-    def test_layers_in_cif(self):
-        from contact_placement.layout import PlacementResult, placement_layers
-        cfg = replace(ContactPlacementConfig(), jj=JJConfig(layer_current_voltage=40, layer_jj_contact=43,
-                                                            layer_jj_pads=44))
-        res = place_jj(rect(10, 6, 90), cfg.jj, EMPTY)
-        layers = placement_layers('jj', res, cfg)
-        self.assertEqual({k: len(v) for k, v in layers.items()}, {40: 2, 43: 1, 44: 2})
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / 'contacts.cif'
-            write_placement_cif([PlacementResult(FlakeCandidate('A', 0, rect(10, 6, 90), 0.9), 'jj', res)], cfg, path)
-            text = path.read_text()
-        for layer in (40, 43, 44):
-            self.assertIn(f'L L{layer:03d};\nP', text)
+    def test_moving_a_part_changes_only_its_colour(self):
+        from contact_placement.cif_export import _JJ_PART_COLORS, layer_colors
+
+        def colors(**layers):                                  # part -> colour
+            cfg = replace(ContactPlacementConfig(), jj=JJConfig(**layers))
+            by_layer = layer_colors(cfg)
+            return {f: by_layer[getattr(cfg.jj, f)] for f in self.FIELDS}
+
+        self.assertEqual(set(_JJ_PART_COLORS), set(self.FIELDS))
+        start = colors()
+        for field in self.FIELDS:
+            for number in (*range(39, 50), 70):
+                now = colors(**{field: number})
+                self.assertEqual({f for f in self.FIELDS if now[f] != start[f]} - {field}, set(), (field, number))
+        # current contact onto the voltage contact's layer: it takes that layer's colour
+        self.assertEqual(colors(layer_current_contact=44)['layer_current_contact'], start['layer_voltage_contact'])
+
+    def test_any_layers_reach_the_final_cif(self):
+        """Through the contacts CIF and into a template that doesn't know the layers."""
+        from contact_placement.cif_export import place_in_cif
+        from contact_placement.layout import PlacementResult
+        from grid_preperation.cif_io import _parse_exported_cif, _parse_header_colors
+        template = '(Layer names);\nL L1; (CleWin: 1 L001/0fff8000 0fff8000);\n(Top level);\nDS 1 1 10;\n9 Top;\n' \
+                   'L L1;\nP 0 0 10 0 10 10;\nDF;\nC 1;\nE\n'
+        for numbers, expected in (((45,) * 6, {45: 3}),
+                                  ((50, 51, 52, 53, 54, 55), {50: 1, 51: 1, 52: 1, 53: 2, 54: 1, 55: 2}),
+                                  ((7, 60, 60, 99, 7, 99), {7: 1, 60: 2, 99: 4})):
+            cfg = replace(ContactPlacementConfig(), jj=JJConfig(**dict(zip(self.FIELDS, numbers))))
+            res = place_jj(rect(10, 6, 90), cfg.jj, EMPTY)
+            with tempfile.TemporaryDirectory() as d:
+                contacts, target = Path(d) / 'contacts.cif', Path(d) / 'target.cif'
+                write_placement_cif([PlacementResult(FlakeCandidate('A', 0, rect(10, 6, 90), 0.9), 'jj', res)],
+                                    cfg, contacts)
+                target.write_text(template)
+                place_in_cif(contacts, target)
+                for path, extra in ((contacts, {}), (target, {1: 1})):
+                    counts = {int(la.layer_cmd.split('L')[-1].split(';')[0]): len(la.polygons)
+                              for la in _parse_exported_cif(path)[2] if la.polygons}
+                    self.assertEqual(counts, expected | extra)
+                    colors = _parse_header_colors(path.read_text())
+                    self.assertTrue(set(expected) <= set(colors))              # every layer has a colour
+                    self.assertEqual(len({colors[n] for n in expected}), len(expected))   # and its own
 
 
 class TestMovablePads(unittest.TestCase):
@@ -462,7 +509,7 @@ class TestPipeline(unittest.TestCase):
             write_placement_cif(res, cfg, path)
             text = path.read_text()
         self.assertIn(f'L{cfg.layer_external:03d}', text)
-        # L041 (layer_jj_contact) holds exactly the 3 JJ contacts, nothing else
+        # layer_jj_contact holds exactly the 3 JJ contacts, nothing else
         l041 = text.rsplit(f'L L{cfg.jj.layer_jj_contact:03d};\n', 1)[1].split('\nL ', 1)[0]
         self.assertEqual(l041.count('P '), 3)
 

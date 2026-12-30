@@ -217,7 +217,15 @@ config form on the left and the tool that works on it on the right, then
 ### Stage tabs
 
 The left side of each stage tab is a form for that stage's config, generated
-from the config class, so a new config field appears without any GUI change.
+from the config class, so a new config field appears without any GUI change
+(under a menu called *Other* until it is given a place in
+`gui/form_menus.py`). The settings are in drop-down menus, all closed at
+first: click a menu (for Contact placement: General, Little-Parks rings, Hall
+bars, Josephson junctions) to see its categories (layers, sizes, pads, ...),
+click a category to see its settings, and click again to close. **Open all**, on
+the right of a menu, opens all its categories at once (then **Close all**). The filter
+box opens the menus that hold a match, and puts them back when cleared.
+
 Hovering a field shows its description, unit and default. Values that differ
 from the default are highlighted and get a **↺ default** button right after
 the field, which puts the default value back (as an unsaved edit). Fields that only
@@ -232,7 +240,8 @@ scale (H 0–360, S/V 0–100). The flake colour can have several ranges:
 **+ Add range…** under the main one picks another colour from an image and
 adds it (✕ removes one); a pixel matches if it is inside any of them.
 
-An edited value is marked with •, and so is the tab's name until you save.
+An edited value is marked with •, and so are the menus it is in and the tab's
+name until you save.
 **Save** writes only the values you edited into the existing JSON file,
 keeping its `_comment` keys, order and layout; **Revert** drops the edits. If
 a stage config is shared by several profiles, the form says so. Switching
@@ -399,8 +408,8 @@ can see what each Hall bar, Ring and JJ setting does. The flake is a test rectan
 Rotation box's arrows; any angle can be typed), or a real flake from a run (**Flakes from a run…** reads
 `<output>/cif_export_results/flakes/<image>.json`). The device is placed
 alone on an empty chip, using the same `place_hall` / `place_ring` /
-`place_jj` code as the pipeline. Layers use CleWin's colours and can be
-hidden one by one; **Device** zooms to the flake and its contacts, **Pads**
+`place_jj` code as the pipeline. A legend over the drawing names each CIF layer
+in its colour; **Device** zooms to the flake and its contacts, **Pads**
 to the bond pads. For a JJ device the inner and outer rectangles the rules
 refer to are drawn as dashed outlines (not exported), and the status line
 says which design was used and how far the flake is turned from its zero.
@@ -694,8 +703,8 @@ Each device has:
 - traces joining each part to its pad, each ending in a 22 µm base
   (`trace_base_width`) on one of the pad's edges facing the gap.
 
-Every shape goes on the external layer (L040); there is no cut mask. Every
-rule value is a field of the `jj` block, and its help text quotes the rule.
+The device is written in six parts, each on a CIF layer of your choice (below);
+there is no cut mask. Every rule value is a field of the `jj` block, and its help text quotes the rule.
 
 Two rectangles position everything. The **inner rectangle** is the largest
 rectangle inside the flake (Hall's flake box); the contacts overlap it and
@@ -727,17 +736,24 @@ fit, and BE's flake did not.
   the JJ is shortened, down to `jj_length`, to keep it.
 - **Wide neck** 8.4 µm (`wide_neck_length`; the rules document's 4.4 was a
   mistake).
-- **Three parts, each on its own layer** (main JJ settings, shown in the
-  GUI without Show advanced):
-  `layer_current_voltage` (40) for the current and voltage contacts with
-  their traces and pads; `layer_jj_contact` (41) for the JJ lead to the
-  T-junction and the two traces from the T to the pads; `layer_jj_pads` (40)
-  for the two JJ pads only. Touching pieces of one net on the same layer are
-  merged into one polygon, as fabrication prefers (so with the defaults each
-  current/voltage arm is one polygon, and the JJ pads are separate from the
-  JJ traces). When the JJ traces and pads are on different layers, each
-  trace runs `trace_pad_overlap` (15 µm) into its pad, so the two layers
-  overlap.
+- **Six parts, each on its own layer.** Any CIF layer number works, also one
+  that is not in the template, and parts may share a number. Stay below 101:
+  the exported flakes are on layers 101 and up.
+
+  | Field | Default | Part |
+  |---|---|---|
+  | `layer_jj_contact` | 41 | the JJ, narrow neck and wide neck, up to the funnel |
+  | `layer_current_contact` | 43 | the current contact, without its trace |
+  | `layer_voltage_contact` | 44 | the voltage contact, its connector and the voltage trace (the 3 × 15 µm rectangle) |
+  | `layer_current_voltage` | 40 | the traces from the current contact and the voltage trace to their pads, with those 2 pads |
+  | `layer_jj_traces` | 46 | the funnel, the T-junction and its two traces to the JJ pads |
+  | `layer_jj_pads` | 40 | the two JJ pads |
+
+  Touching pieces of one net on the same layer are merged into one polygon,
+  as fabrication prefers: with every part on one layer, the device is three
+  polygons (current, voltage, JJ). Parts on different layers meet edge to
+  edge without overlapping, except that the JJ traces run
+  `trace_pad_overlap` (15 µm) into their pads.
 - **Design 2** (long side along the JJ direction). The contacts turn with
   the flake: the current contact across its far end, the voltage contact
   2 µm further in. The JJ stays along the JJ direction, at the JJ end.
@@ -1124,6 +1140,7 @@ channels_model/                  color-cluster "which channels are real content"
 gui/                             PySide6 desktop GUI (python -m gui)
   app.py  run_tab.py  config_tab.py  detect_test_tab.py  results_tab.py  history_tab.py  chip_grid_tab.py
   field_meta.py                  per-field GUI info: unit, limits, choices, basic/advanced
+  form_menus.py                  which drop-down menu and category each setting is in
   services/                      profiles, pre-flight checks, runner, config schema, results, history
 tests/                           tests for config_io and pipeline_progress
 ```

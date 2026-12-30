@@ -33,7 +33,7 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from grid_preperation.cif_io import _ds_um_per_unit, _parse_ds, _write_cif_text, place_in_cif
 
-from .config import ContactPlacementConfig
+from .config import ContactPlacementConfig, JJConfig
 from .geometry import ChipBounds, Point
 
 if TYPE_CHECKING:
@@ -104,7 +104,35 @@ def chip_bounds_from_cif(path: str | Path) -> ChipBounds | None:
     return min(xs), min(ys), max(xs), max(ys)
 
 
-_OTHER_LAYER_COLOR = (255, 200, 0)   # a JJ part set to a layer none of the 3 fixed ones use
+_JJ_PART_COLORS = {
+    'layer_current_contact': (255, 140, 0),
+    'layer_voltage_contact': (0, 190, 200),
+    'layer_jj_traces': (200, 0, 200),
+    'layer_jj_contact': (120, 120, 255),
+    'layer_current_voltage': (150, 150, 0),
+    'layer_jj_pads': (150, 95, 40),
+}
+"""Colour of each JJ part's layer when it isn't one of the 3 fixed ones."""
+
+
+def layer_colors(config: ContactPlacementConfig) -> dict[int, tuple[int, int, int]]:
+    """CIF layer -> colour, for every layer the config can write to. A JJ
+    layer has the colour of the part on it, so moving one part to another
+    layer leaves the other layers' colours alone. Parts sharing a layer share
+    the colour of the part whose default layer that is, else of the first."""
+    fixed = {
+        config.layer_cut: (0, 0, 255),
+        config.layer_internal: (249, 28, 14),
+        config.layer_external: (34, 211, 22),
+    }
+    defaults = JJConfig()
+    out: dict[int, tuple[int, int, int]] = {}
+    for at_home in (True, False):
+        for name, rgb in _JJ_PART_COLORS.items():
+            layer = getattr(config.jj, name)
+            if (layer == getattr(defaults, name)) == at_home:
+                out.setdefault(layer, rgb)
+    return out | fixed
 
 
 def _drop_close_duplicate(coords: list[Point]) -> list[Point]:
@@ -168,7 +196,7 @@ def _polygon_vertex_lists(geom: BaseGeometry) -> list[list[Point]]:
 def write_placement_cif(results: list[PlacementResult], config: ContactPlacementConfig, path: str | Path) -> None:
     """One standalone CIF covering every successfully placed flake in
     `results` (mode=None entries -- dropped flakes -- are skipped): Hall /
-    Ring on config.layer_cut/layer_internal/layer_external, a JJ device's 3
+    Ring on config.layer_cut/layer_internal/layer_external, a JJ device's
     parts on their own layers (config.jj.layer_*, see layout.placement_layers)."""
     from .layout import placement_layers   # deferred: layout imports this module
     layers: dict[int, list[list[Point]]] = {
@@ -181,11 +209,6 @@ def write_placement_cif(results: list[PlacementResult], config: ContactPlacement
             for geom in geoms:
                 layers.setdefault(layer, []).extend(_polygon_vertex_lists(geom))
 
-    layer_colors = {layer: _OTHER_LAYER_COLOR for layer in layers}
-    layer_colors.update({
-        config.layer_cut: (0, 0, 255),
-        config.layer_internal: (249, 28, 14),
-        config.layer_external: (34, 211, 22),
-    })
-    text = _write_cif_text(layers, layer_colors, structure_name='Contacts', class_label='Contact')
+    colors = {layer: rgb for layer, rgb in layer_colors(config).items() if layer in layers}
+    text = _write_cif_text(layers, colors, structure_name='Contacts', class_label='Contact')
     Path(path).write_text(text)

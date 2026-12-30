@@ -20,24 +20,40 @@ from shapely.geometry import GeometryCollection
 from shapely.geometry import Polygon as ShapelyPolygon
 from shapely.geometry.base import BaseGeometry
 
+from contact_placement.cif_export import layer_colors
 from contact_placement.config import ContactPlacementConfig
 from contact_placement.diagnostics import collect_failures
 from contact_placement.geometry import largest_inscribed_rectangle
 from contact_placement.hall import place_hall
-from contact_placement.jj import place_jj
-from contact_placement.layout import placement_shapes
+from contact_placement.jj import JJ_PARTS, jj_layer_parts, place_jj
+from contact_placement.layout import placement_layers, placement_shapes
 from contact_placement.ring import place_ring
 
 Point = tuple[float, float]
 
-# CIF layer -> (label, colour) in CleWin's colours
-LAYERS = {
-    'flake': ('Flake', '#e91e8c'),
-    'cut': ('L041 cut mask', '#2f5bff'),
-    'internal': ('L042 internal contacts', '#e53935'),
-    'external': ('L040 pads, arms, arrows', '#2eaa3c'),
-    'guide': ('Inner / outer rectangle', '#8e24aa'),   # JJ: outlines only, not exported
-}
+ROLE_COLORS = {'cut': '#2f5bff', 'internal': '#e53935', 'external': '#2eaa3c'}   # close to CleWin's
+
+
+def legend(cfg: ContactPlacementConfig, mode: str) -> dict[str, tuple[str, str]]:
+    """What a preview draws: key in Preview.layers -> (label, colour). Hall /
+    Ring by role; a JJ device by CIF layer ('L041', ...), each layer named
+    after the device parts on it."""
+    out = {'flake': ('Flake', '#e91e8c')}
+    if mode == 'jj':
+        fixed = {cfg.layer_cut: 'cut', cfg.layer_internal: 'internal', cfg.layer_external: 'external'}
+        colors = layer_colors(cfg)
+        for layer, parts in sorted(jj_layer_parts(cfg.jj).items()):
+            color = ROLE_COLORS[fixed[layer]] if layer in fixed else '#{:02x}{:02x}{:02x}'.format(*colors[layer])
+            label = 'whole device' if len(parts) == len(JJ_PARTS) else ', '.join(parts)
+            out[f'L{layer:03d}'] = (f'L{layer:03d} {label}', color)
+        out['guide'] = ('Inner / outer rectangle', '#8e24aa')   # outlines only, not exported
+    else:
+        for role, layer, what in (('cut', cfg.layer_cut, 'cut mask'), ('internal', cfg.layer_internal, 'internal contacts'),
+                                  ('external', cfg.layer_external, 'pads, arms, arrows')):
+            out[role] = (f'L{layer:03d} {what}', ROLE_COLORS[role])
+    return out
+
+
 MODES = {'hall': 'Hall bar', 'ring': 'Ring', 'jj': 'JJ device'}
 
 
@@ -73,6 +89,7 @@ class Preview:
     flake: BaseGeometry
     ok: bool
     layers: dict[str, list[BaseGeometry]] = field(default_factory=dict)
+    legend: dict[str, tuple[str, str]] = field(default_factory=dict)   # see legend()
     focus: list[BaseGeometry] = field(default_factory=list)   # what the "Device" zoom fits
     reasons: list[str] = field(default_factory=list)   # why it failed, most frequent first
     notes: list[str] = field(default_factory=list)     # facts / warnings shown under the drawing
@@ -126,11 +143,13 @@ def preview(cfg: ContactPlacementConfig, mode: str, verts: list[Point]) -> Previ
             res = place_jj(verts, cfg.jj, empty)
         else:
             res = place_ring(verts, cfg.ring, empty)
-    out = Preview(mode=mode, flake=flake, ok=res is not None, notes=notes, reasons=_reasons(raw))
+    out = Preview(mode=mode, flake=flake, ok=res is not None, notes=notes, reasons=_reasons(raw),
+                  legend=legend(cfg, mode))
     out.layers['flake'] = [flake]
     out.focus = [flake]
     if res is not None:
-        out.layers.update(placement_shapes(mode, res, cfg))
+        out.layers.update({f'L{layer:03d}': geoms for layer, geoms in placement_layers(mode, res, cfg).items()}
+                          if mode == 'jj' else placement_shapes(mode, res, cfg))
     if res is not None and mode == 'jj':
         out.layers['guide'] = [res.inner_rect, res.outer_rect]
         # zoom to the contacts on the flake: current and voltage contacts, voltage trace, the JJ
@@ -140,9 +159,7 @@ def preview(cfg: ContactPlacementConfig, mode: str, verts: list[Point]) -> Previ
                             + (f"contacts grown ×{res.growth:.2f} (flake longer than drawn); " if res.growth > 1 else '')
                             + ("4 pads centred, " if res.layout == 0 else
                                f"4 pads shifted ({res.shift_um[0]:+.0f}, {res.shift_um[1]:+.0f}) µm, ")
-                            + f"device area {cfg.jj.device_area:g} µm square; layers: current + voltage "
-                            f"L{cfg.jj.layer_current_voltage:03d}, JJ contact + traces L{cfg.jj.layer_jj_contact:03d}, "
-                            f"JJ pads L{cfg.jj.layer_jj_pads:03d}")
+                            + f"device area {cfg.jj.device_area:g} µm square")
     elif res is not None:
         out.focus += [g for k in ('cut', 'internal') for g in out.layers[k]]
         far = max((p.radial_dist or 0.0) for p in res.external) if res.external else 0.0

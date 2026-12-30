@@ -114,11 +114,11 @@ class JJResult:
     direction: str                              # JJConfig.direction used
     shapes: dict[str, list[Polygon]]            # net -> its shapes, none overlapping: 'current' [contact, pad, trace],
                                                 # 'voltage' [contact, voltage trace, pad, connector, trace],
-                                                # 'jj' [JJ lead, pad, pad, trace, trace]
+                                                # 'jj' [JJ contact, funnel + T, pad, pad, trace, trace]
     device_area: Polygon                        # the device's square (JJConfig.device_area)
     inner_rect: Polygon                         # largest rectangle inside the flake
     outer_rect: Polygon                         # smallest rectangle enclosing the flake
-    jj: Polygon | None = None                   # the JJ itself (also in shapes['jj'])
+    jj: Polygon | None = None                   # the JJ itself (part of shapes['jj'][0])
     growth: float = 1.0                         # how much the contacts grew (growth_factor)
     pads: list[Polygon] = field(default_factory=list)   # the 4 pads (also in shapes)
     layout: int = 0                             # index of the pad block position (jj_core(...).shifts)
@@ -133,29 +133,49 @@ class JJResult:
         return [g for polys in self.layers.values() for g in polys]
 
 
+JJ_PARTS = {
+    'layer_jj_contact': 'JJ contact',
+    'layer_current_contact': 'current contact',
+    'layer_voltage_contact': 'voltage contact',
+    'layer_current_voltage': 'current / voltage traces, pads',
+    'layer_jj_traces': 'JJ traces',
+    'layer_jj_pads': 'JJ pads',
+}
+"""The parts a device is written in: JJConfig field with the part's CIF layer -> name."""
+
+
+def jj_layer_parts(cfg: JJConfig) -> dict[int, list[str]]:
+    """CIF layer -> names of the device parts on it."""
+    out: dict[int, list[str]] = {}
+    for name, part in JJ_PARTS.items():
+        out.setdefault(getattr(cfg, name), []).append(part)
+    return out
+
+
 def jj_layers(pieces: dict[str, list[Polygon]], traces: dict[str, list[Polygon]],
               pads: dict[str, list[Polygon]], cfg: JJConfig,
               into_pad: dict[str, list[Polygon]] | None = None) -> dict[int, list[Polygon]]:
-    """The polygons written on each layer. The device's 3 parts: current +
-    voltage (contacts, voltage trace, connector, traces, pads) on
-    layer_current_voltage; the JJ contact (JJ lead to the T-junction and the
-    traces to the JJ pads) on layer_jj_contact; the JJ pads on layer_jj_pads.
-    A net's pieces on the same layer are merged into one polygon (they
-    touch; the fabrication prefers it); on different layers they stay
-    separate polygons, and the traces run trace_pad_overlap into their pads
-    (`into_pad`: each trace's continuation inside its pad) so the layers
-    overlap."""
+    """The polygons written on each layer: each part (JJ_PARTS) on the layer
+    its JJConfig field gives. A net's pieces on the same layer are merged
+    into one polygon (they touch; the fabrication prefers it). On different
+    layers they stay separate polygons that meet edge to edge, except that
+    the JJ traces run trace_pad_overlap into their pads (`into_pad`: each
+    trace's continuation inside its pad)."""
     groups: dict[tuple[str, int], list[Polygon]] = {}
 
     def put(net: str, layer: int, polys: list[Polygon]) -> None:
         groups.setdefault((net, layer), []).extend(polys)
 
+    put('current', cfg.layer_current_contact, pieces['current'])
+    put('voltage', cfg.layer_voltage_contact, pieces['voltage'])     # contact, voltage trace, connector
     for net in ('current', 'voltage'):
-        put(net, cfg.layer_current_voltage, pieces[net] + traces[net] + pads[net])
+        put(net, cfg.layer_current_voltage, traces[net] + pads[net])
+    jj_contact, tee = pieces['jj']
     jj_traces = list(traces['jj'])
-    if cfg.layer_jj_contact != cfg.layer_jj_pads and into_pad:
+    if cfg.layer_jj_traces != cfg.layer_jj_pads and into_pad:
         jj_traces += into_pad.get('jj', [])
-    put('jj', cfg.layer_jj_contact, pieces['jj'] + jj_traces)
+    put('jj', cfg.layer_jj_contact, [jj_contact])
+    put('jj', cfg.layer_jj_traces, [tee] + jj_traces)
     put('jj', cfg.layer_jj_pads, pads['jj'])
     out: dict[int, list[Polygon]] = {}
     for (_net, layer), polys in groups.items():
@@ -278,9 +298,10 @@ def _jj_at(yc: float, cfg: JJConfig, inner: Polygon, outer: Polygon, flake: Base
     return best, ''
 
 
-def _jj_lead(jj: Polygon, cfg: JJConfig) -> tuple[Polygon, tuple[float, float, float, float]]:
-    """The JJ plus its taper, narrow neck, wide neck, funnel and T-junction,
-    one polygon along +x; and the T exits bar's bounds."""
+def _jj_lead(jj: Polygon, cfg: JJConfig) -> tuple[Polygon, Polygon, tuple[float, float, float, float]]:
+    """The JJ lead along +x in its 2 parts, meeting edge to edge: the JJ
+    contact (JJ, taper, narrow neck, wide neck) and the funnel with the
+    T-junction; and the T exits bar's bounds."""
     x0, y0, x1, y1 = jj.bounds
     yc = (y0 + y1) / 2
     x = x1
@@ -295,15 +316,18 @@ def _jj_lead(jj: Polygon, cfg: JJConfig) -> tuple[Polygon, tuple[float, float, f
     add(cfg.narrow_neck_length - cfg.jj_taper_length, cfg.narrow_neck_width)
     add(cfg.wide_neck_taper_length, cfg.wide_neck_width)
     add(cfg.wide_neck_length, cfg.wide_neck_width)
+    split = len(profile)                                # the wide neck's end belongs to both parts
     add(cfg.funnel_length, cfg.funnel_width)
     add(cfg.t_entry_length, cfg.t_entry_width)
     add(cfg.t_taper_length, cfg.t_taper_width)
     half_bar = cfg.t_exit_width / 2
     profile += [(x, half_bar), (x + cfg.t_exit_length, half_bar)]
     bar = (x, yc - half_bar, x + cfg.t_exit_length, yc + half_bar)
-    top = [(px, yc + hw) for px, hw in profile]
-    bottom = [(px, yc - hw) for px, hw in reversed(profile)]
-    return Polygon(top + bottom), bar
+
+    def outline(part: list[Point]) -> Polygon:
+        return Polygon([(px, yc + hw) for px, hw in part] + [(px, yc - hw) for px, hw in reversed(part)])
+
+    return outline(profile[:split]), outline(profile[split - 1:]), bar
 
 
 def _pad(sx: int, sy: int, cfg: JJConfig, shift: Point = (0.0, 0.0)) -> Polygon:
@@ -700,11 +724,11 @@ def _finish(cfg: JJConfig, current: Polygon, voltage: Polygon, vtrace: Polygon, 
         return None
     tx0, ty0, tx1, _ = vtrace.bounds
     e0, e1 = cfg.voltage_trace_end_offset
-    lead, (bx0, by0, bx1, by1) = _jj_lead(jj, cfg)
+    contact, tee, (bx0, by0, bx1, by1) = _jj_lead(jj, cfg)
     nets = {
         'current': [current],
         'voltage': [voltage, vtrace],
-        'jj': [lead],
+        'jj': [contact, tee],
         '_links': {'current': [], 'voltage': [connector], 'jj': []},
         '_current_end': current_end,
         '_voltage_end': ((tx1, ty0), (tx0 + e0, ty0 + e1), (0.0, 1.0)),

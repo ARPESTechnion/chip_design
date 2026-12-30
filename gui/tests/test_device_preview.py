@@ -102,16 +102,62 @@ class TestJJPreview(unittest.TestCase):
         cfg = ContactPlacementConfig()
         p = preview(cfg, 'jj', rectangle_flake(14, 6, 90))
         self.assertTrue(p.ok, p.reasons)
-        self.assertEqual(len(p.layers['cut']), 1)                   # L041: JJ contact + traces, one polygon
-        self.assertEqual(p.layers['internal'], [])
+        self.assertEqual({k: len(v) for k, v in p.layers.items() if k.startswith('L')},
+                         {'L040': 4, 'L041': 1, 'L043': 1, 'L044': 1, 'L046': 1})
+        self.assertEqual(p.legend['L043'][0], 'L043 current contact')
+        self.assertEqual(len({color for _, color in p.legend.values()}), len(p.legend))   # all told apart
         self.assertEqual(len(p.layers['guide']), 2)                 # inner + outer rectangle
-        self.assertEqual(len(p.layers['external']), 4)                # L040: current, voltage, 2 JJ pads
-        self.assertIn('JJ contact + traces L041', p.notes[0])
         self.assertIn('Design 1', p.notes[0])
         self.assertTrue(any('num_jjs_to_try = 0' in n for n in p.notes))
         # the Device zoom fits the contacts on the flake, not the 600 um pads
         x0, y0, x1, y1 = GeometryCollection(p.focus).bounds
         self.assertLess(max(x1 - x0, y1 - y0), 100)
+
+    def test_legend_follows_the_layers(self):
+        from gui.device_preview import DevicePreview
+        dp = DevicePreview()
+        self.addCleanup(dp.deleteLater)
+        cfg = ContactPlacementConfig()
+        dp.set_config(cfg, first=True)
+        self.assertTrue(dp.wait_idle())
+        self.assertIn('L042 internal contacts', dp.legend.text())
+        dp.mode_combo.setCurrentIndex(dp.mode_combo.findData('jj'))
+        self.assertTrue(dp.wait_idle())
+        for name in ('L040', 'L041 JJ contact', 'L043 current contact', 'L044 voltage contact', 'L046 JJ traces'):
+            self.assertIn(name, dp.legend.text())
+        for f in ('jj_contact', 'current_contact', 'voltage_contact', 'current_voltage', 'jj_traces', 'jj_pads'):
+            setattr(cfg.jj, f'layer_{f}', 45)
+        dp.set_config(cfg)
+        self.assertTrue(dp.wait_idle())
+        self.assertIn('L045 whole device', dp.legend.text())
+        self.assertNotIn('L043', dp.legend.text())
+
+    def test_nothing_resizes_with_layers_device_or_failures(self):
+        from PySide6.QtWidgets import QApplication
+        from gui.app import MainWindow
+        win = MainWindow(REPO / 'config' / 'TS34001.json')
+        self.addCleanup(win.deleteLater)
+        win.tabs.setCurrentWidget(win.configs.pages['contacts'])
+        win.show()
+        dp, form = win.configs.device_preview, win.configs.forms['contacts']
+
+        def sizes():
+            self.assertTrue(dp.wait_idle())
+            for _ in range(4):
+                QApplication.processEvents()
+            return dp.size(), dp.minimumSizeHint(), dp.view.geometry(), form.size()
+
+        start = sizes()
+        for mode in ('ring', 'jj', 'hall', 'jj'):
+            dp.mode_combo.setCurrentIndex(dp.mode_combo.findData(mode))
+            self.assertEqual(sizes(), start, mode)
+        for n, f in enumerate(('jj_contact', 'current_contact', 'voltage_contact', 'current_voltage', 'jj_traces',
+                               'jj_pads')):
+            form.rows[f'jj.layer_{f}'].editor.set_value(70 + n)        # up to 6 different layers
+            self.assertEqual(sizes(), start, f)
+        dp.length.setValue(5)                                          # nothing fits: reasons listed
+        self.assertEqual(sizes(), start)
+        self.assertFalse(dp.result.ok)
 
     def test_failure_names_the_rule(self):
         p = preview(ContactPlacementConfig(), 'jj', rectangle_flake(10, 6))

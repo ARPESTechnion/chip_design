@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication, QTextBrowser  # noqa: E402
 
 from gui.config_tab import StageForm  # noqa: E402
 from gui.field_meta import FIELD_META  # noqa: E402
+from gui.form_menus import FORM_MENUS, menus_for  # noqa: E402
 from gui.services.config_schema import STAGES, fields_for  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -46,6 +47,112 @@ class TestFieldMeta(unittest.TestCase):
         for s in STAGES:
             for f in fields_for(s):
                 self.assertTrue(f.doc, f"{s}.{f.key} has no docstring")
+
+
+class TestMenus(unittest.TestCase):
+    """Settings are in drop-down menus: menu -> category -> fields."""
+
+    def test_every_field_is_in_exactly_one_menu(self):
+        for s in STAGES:
+            listed = [k for _, cats in FORM_MENUS[s] for _, keys in cats for k in keys]
+            self.assertEqual(sorted(listed), sorted(f.key for f in fields_for(s, {})), s)
+
+    def test_unlisted_field_goes_to_other(self):
+        self.assertEqual(menus_for('contacts', ['layer_cut', 'brand_new'])[-1], ('Other', [(None, ['brand_new'])]))
+
+    def test_click_opens_and_closes(self):
+        form = StageForm('contacts', QTextBrowser())
+        form.load(REPO / 'contact_placement' / 'config' / 'TS34001.json')
+        form.apply_filter(False, '')
+        form.show()
+        menu, cat = form.menus['Hall bars'], form.categories['Hall bars', 'Contacts']
+        field = form.rows['hall.voltage_width'].container
+        self.assertFalse(any(s.is_open() for s in form._sections()))    # all closed at first
+        menu.header.click()
+        self.assertTrue(cat.header.isVisible())
+        self.assertFalse(field.isVisible())
+        cat.header.click()
+        self.assertTrue(field.isVisible())
+        self.assertFalse(form.menus['Little-Parks rings'].is_open())
+        cat.header.click()
+        self.assertFalse(field.isVisible())
+        menu.header.click()
+        self.assertFalse(cat.header.isVisible())
+        # advanced-only menus appear only with Show advanced
+        self.assertTrue(form.menus['Placement search'].isHidden())
+        form.apply_filter(True, '')
+        self.assertFalse(form.menus['Placement search'].isHidden())
+        form.close()
+
+    def test_open_all(self):
+        form = StageForm('contacts', QTextBrowser())
+        form.load(REPO / 'contact_placement' / 'config' / 'TS34001.json')
+        form.apply_filter(False, '')
+        form.show()
+        menu = form.menus['Hall bars']
+        self.assertEqual(menu.all_btn.text(), 'Open all')
+        menu.all_btn.click()                                # from closed: the menu opens too
+        self.assertTrue(all(form.rows[k].container.isVisible() for k in menu.keys))
+        self.assertFalse(form.menus['General'].is_open())
+        self.assertEqual(menu.all_btn.text(), 'Close all')
+        menu.subs[0].header.click()                         # one closed by hand: back to Open all
+        self.assertEqual(menu.all_btn.text(), 'Open all')
+        menu.all_btn.click()
+        menu.all_btn.click()                                # closes the menu and its categories
+        self.assertFalse(menu.is_open())
+        self.assertEqual(menu.all_btn.text(), 'Open all')
+        self.assertFalse(any(s.is_open() for s in menu.subs))
+        # hidden (advanced) categories don't count, until they are shown
+        general = form.menus['General']
+        for sub in general.subs:
+            if not sub.isHidden():
+                sub.header.click()
+        general.header.click()
+        self.assertEqual(general.all_btn.text(), 'Close all')
+        form.apply_filter(True, '')
+        self.assertEqual(general.all_btn.text(), 'Open all')
+        form.close()
+        # a menu without categories has nothing more to open
+        det = StageForm('detection', QTextBrowser())
+        self.assertTrue(det.menus['Dark spots'].all_btn.isHidden())
+
+    def test_open_all_stays_in_view_beside_wide_fields(self):
+        form = StageForm('contacts', QTextBrowser())
+        form.load(REPO / 'contact_placement' / 'config' / 'TS34001.json')
+        form.resize(420, 600)
+        form.show()
+        menu = form.menus['Josephson junctions (JJ)']
+        menu.all_btn.click()
+        for _ in range(3):
+            APP.processEvents()
+        view = form.scroll_area.viewport()
+        self.assertGreater(form.scroll_area.widget().width(), view.width())      # the fields do overflow
+        right = menu.all_btn.mapTo(form.scroll_area.widget(), menu.all_btn.rect().topRight()).x()
+        self.assertLessEqual(right, view.width())
+        form.close()
+
+    def test_filter_opens_matches_then_restores(self):
+        form = StageForm('contacts', QTextBrowser())
+        form.load(REPO / 'contact_placement' / 'config' / 'TS34001.json')
+        form.show()
+        form.menus['General'].header.click()
+        form.apply_filter(False, 'hall.voltage_width')
+        self.assertTrue(form.rows['hall.voltage_width'].container.isVisible())
+        self.assertTrue(form.menus['Little-Parks rings'].isHidden())
+        form.menus['Hall bars'].header.click()              # can be closed while filtering
+        self.assertFalse(form.rows['hall.voltage_width'].container.isVisible())
+        form.apply_filter(False, '')
+        self.assertEqual([m for m, s in form.menus.items() if s.is_open()], ['General'])
+        form.close()
+
+    def test_unsaved_change_marks_closed_menu(self):
+        form = StageForm('contacts', QTextBrowser())
+        form.load(REPO / 'contact_placement' / 'config' / 'TS34001.json')
+        form.rows['hall.voltage_width'].editor.set_value(1.25)
+        marked = [s.title for s in form._sections() if '•' in s.header.text()]
+        self.assertEqual(marked, ['Hall bars', 'Contacts'])
+        form.revert()
+        self.assertFalse(any('•' in s.header.text() for s in form._sections()))
 
 
 class TestStageForms(unittest.TestCase):

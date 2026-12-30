@@ -18,16 +18,17 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
-    QPushButton, QVBoxLayout, QWidget,
+    QComboBox, QDoubleSpinBox, QFileDialog, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel,
+    QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from .image_view import wheel_factor, zoom_at
-from .services.device_preview import LAYERS, MODES, Preview, RunFlake, flakes_from_file, preview, rectangle_flake
+from .services.device_preview import MODES, Preview, RunFlake, flakes_from_file, preview, rectangle_flake
 
 DEBOUNCE_MS = 250
 ROTATE_STEP_DEG = 15.0   # the rotate buttons' and the Rotation box's step
-FILL_ALPHA = {'flake': 90, 'cut': 110, 'internal': 170, 'external': 150, 'guide': 0}
+FILL_ALPHA = {'flake': 90, 'cut': 110, 'internal': 170, 'external': 150, 'guide': 0}   # others (JJ layers): 150
+STATUS_LINES = 4         # visible lines of the text under the drawing
 
 
 def _polygons(geom):
@@ -163,25 +164,30 @@ class DevicePreview(QWidget):
         self.zoom_pads.clicked.connect(lambda: self.zoom('all'))
         row3.addWidget(self.zoom_device)
         row3.addWidget(self.zoom_pads)
-        row3.addSpacing(12)
-        self.layer_checks: dict[str, QCheckBox] = {}
-        for key, (label, color) in LAYERS.items():
-            cb = QCheckBox(label)
-            cb.setChecked(True)
-            cb.setStyleSheet(f'QCheckBox {{ color: {color}; font-weight: bold }}')
-            cb.toggled.connect(self._draw)
-            self.layer_checks[key] = cb
-            row3.addWidget(cb)
         row3.addStretch(1)
         v.addLayout(row3)
 
         self.view = _View()
         self.view.hovered.connect(self._on_hover)
         v.addWidget(self.view, 1)
+        # the legend floats over the drawing, outside the layout: other layers or
+        # another device never resize anything around it
+        self.legend = QLabel(self.view)
+        self.legend.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.legend.setStyleSheet('background: rgba(255, 255, 255, 215); font-weight: bold; padding: 4px 6px')
+        self.legend.move(6, 6)
+        self.legend.hide()
         self.status = QLabel('Load a profile to see a preview.')
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        v.addWidget(self.status)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # fixed height for the same reason (a long list of reasons scrolls)
+        status_box = QScrollArea()
+        status_box.setWidgetResizable(True)
+        status_box.setFrameShape(QScrollArea.Shape.NoFrame)
+        status_box.setWidget(self.status)
+        status_box.setFixedHeight(STATUS_LINES * self.status.fontMetrics().lineSpacing() + 6)
+        v.addWidget(status_box)
         self.hover_label = QLabel(' ')
         self.hover_label.setStyleSheet('color: #666')
         v.addWidget(self.hover_label)
@@ -312,17 +318,23 @@ class DevicePreview(QWidget):
 
     # ----------------------------------------------------------------- draw --
 
+    def _update_legend(self, legend: dict) -> None:
+        """Each layer drawn, named in its colour, over the drawing's corner."""
+        self.legend.setText('<br>'.join(f"<span style='color:{color}'>■ {label}</span>"
+                                        for label, color in legend.values()))
+        self.legend.adjustSize()
+        self.legend.setVisible(bool(legend))
+
     def _draw(self) -> None:
         scene = self.view.scene()
         scene.clear()
         res = self.result
         if res is None:
             return
-        for key, (label, color) in LAYERS.items():
-            if not self.layer_checks[key].isChecked():
-                continue
+        self._update_legend(res.legend)
+        for key, (label, color) in res.legend.items():
             fill = QColor(color)
-            fill.setAlpha(FILL_ALPHA[key])
+            fill.setAlpha(FILL_ALPHA.get(key, 150))
             pen = QPen(QColor(color), 0)
             if key == 'guide':
                 pen.setStyle(Qt.PenStyle.DashLine)
@@ -340,7 +352,7 @@ class DevicePreview(QWidget):
         if which == 'device':
             geoms = [g for g in res.focus if g is not None and not g.is_empty]
         else:
-            geoms = [g for k in LAYERS for g in res.layers.get(k, []) if not g.is_empty]
+            geoms = [g for k in res.legend for g in res.layers.get(k, []) if not g.is_empty]
         if not geoms:
             return None
         xs0, ys0, xs1, ys1 = zip(*(g.bounds for g in geoms))
